@@ -1,10 +1,9 @@
-import "./error.scss";
-import { tinyUPS } from "./common.js";
+import { tinyUPS } from './common.js';
 
-$.extend(tinyUPS, {
-    initPage: function() {},
+Object.assign(tinyUPS, {
+    initPage: function () {}
 });
 
-$(function () {
+document.addEventListener('DOMContentLoaded', () => {
     tinyUPS.init();
 });

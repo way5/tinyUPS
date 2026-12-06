@@ -79,8 +79,7 @@ private:
     unsigned long _last_update = 0;
     uint8_t _update_cntr = 0;
     bool _fan_on = false;
-    // temperature_sensor_config_t _ts_cfg;
-    // temperature_sensor_handle_t _ts_handle = NULL;
+    bool _batSensorFault = false;
 };
 
 extern MonitorClass monitor;

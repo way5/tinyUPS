@@ -4,7 +4,7 @@ import defaultTheme from 'tailwindcss/defaultTheme';
 module.exports = {
     darkMode: 'selector',
     mode: 'jit',
-    content: ['./web/src/**/*.{html,js,css,scss}', './node_modules/flowbite/**/*.js'],
+    content: ['./web/src/**/*.{html,js,css,scss}'],
     safelist: [],
     theme: {
         screens: {
@@ -171,9 +171,6 @@ module.exports = {
     },
     plugins: [
         require('@tailwindcss/forms'),
-        require('@tailwindcss/typography'),
         require('tailwindcss-animated')
-        // require("@tailwindcss/aspect-ratio"),
-        // require("@tailwindcss/line-clamp"),
     ]
 };

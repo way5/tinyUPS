@@ -1,9 +1,11 @@
-//
-const isProd = process.env.NODE_ENV === "production";
 /**
- * REST API URLs
-*/
-const $baseURL = isProd ? window.location.protocol + "//" + window.location.hostname : 'http://localhost:8888';
+ * Base REST API URLs.
+ * In production, use a relative origin ('') so port-forwarding, reverse proxies,
+ * and non-standard HTTP ports work seamlessly without hardcoding hostname/port.
+ */
+const isProd = process.env.NODE_ENV === 'production';
+const $baseURL = isProd ? '' : 'http://localhost:8888';
+
 const $restURL = {
     // index
     getCfgUrl: `${$baseURL}/getconfig`,
@@ -17,8 +19,6 @@ const $restURL = {
     infoGraphUrl: `${$baseURL}/infograph`,
     resetUrl: `${$baseURL}/reset`,
     genSerial: `${$baseURL}/genserial`,
-    // addAPIkey: `${$baseURL}/addapikey`,
-    // delAPIkey: `${$baseURL}/delapikey`,
     toggleCoolingUrl: `${$baseURL}/coolingctrl`,
     // login
     loginUrl: `${$baseURL}/login`,
@@ -27,10 +27,7 @@ const $restURL = {
     rebootURL: `${$baseURL}/reboot`,
     // setup
     setupUrl: `${$baseURL}/setup`,
-    setupPageDataUrl: `${$baseURL}/setup-init`,
+    setupPageDataUrl: `${$baseURL}/setup-init`
 };
 
-export {
-    $baseURL,
-    $restURL
-}
+export { $baseURL, $restURL };

@@ -1,46 +1,39 @@
-import './login.scss';
-import { tinyUPS, ohSnap, ohSnapX, $restURL } from './common.js';
-// components
+import { tinyUPS, ohSnap, $restURL, t, apiRequest, isNonEmptyResponse } from './common.js';
 import Modal from './includes/modal.js';
 
-$.extend(tinyUPS, {
-    /**
-     * Setup page
-     */
+Object.assign(tinyUPS, {
     initPage: function () {
         Modal();
     },
-    doLogin: function () {
-        let form = $('form[name=login]');
-        let formdata = form.serializeArray();
-        $.ajax({
-            url: $restURL.loginUrl,
-            dataType: 'json',
-            type: 'POST',
-            data: formdata,
-            success: r => {
-                if (r.length != 0 && r.login !== 'err') {
-                    // auth results
-                    if (r.login === 'repeat') {
-                        $('#modal-alert').addClass('show');
-                    } else {
-                        window.location.reload();
-                    }
+
+    doLogin: async function () {
+        const form = document.querySelector('form[name="login"]');
+        if (!form) return;
+        try {
+            const r = await apiRequest($restURL.loginUrl, {
+                method: 'POST',
+                body: form
+            });
+            if (isNonEmptyResponse(r) && r.login !== 'err') {
+                if (r.login === 'repeat') {
+                    document.getElementById('modal-alert')?.classList.add('show');
                 } else {
-                    if (r.length != 0) ohSnap(r.err, this.warn);
-                    else ohSnap($.t('js.errLoginFailed'), this.err);
+                    window.location.reload();
                 }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
+            } else if (isNonEmptyResponse(r) && r.err) {
+                ohSnap(r.err, this.warn);
+            } else {
+                ohSnap(t('js.errLoginFailed'), this.err);
             }
-        });
-    } // doLogin
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    }
 });
 
-$(function () {
+document.addEventListener('DOMContentLoaded', () => {
     tinyUPS.init();
-    $('form[name=login]').on('submit', function (e) {
+    document.querySelector('form[name="login"]')?.addEventListener('submit', e => {
         e.preventDefault();
         tinyUPS.doLogin();
     });

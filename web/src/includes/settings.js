@@ -1,62 +1,62 @@
+/**
+ * Persistent UI settings wrapper over localStorage with safe JSON parsing
+ * so corrupted storage never breaks application boot.
+ */
 class Settings {
     constructor() {
-        this.themeChangeEvent = new CustomEvent("themeChange", {
-            detail: {
-                theme: "",
-            },
+        this.themeChangeEvent = new CustomEvent('themeChange', {
+            detail: { theme: 'light' }
         });
         this.displayMode();
     }
 
     displayMode(toggle = false) {
-        let theme = this.get("theme", "light");
-        if (
-            theme === "dark" ||
-            (!("tinyUPS" in localStorage) &&
-                window.matchMedia("(prefers-color-scheme: dark)").matches)
-        ) {
-            if (toggle) {
-                theme = 'light';
-                document.documentElement.classList.remove("dark");
-            } else {
-                theme = 'dark';
-                document.documentElement.classList.add("dark");
-            }
+        let hasStoredTheme = false;
+        try {
+            hasStoredTheme = localStorage.getItem('tinyUPS') !== null;
+        } catch (_) {}
+
+        let theme = this.get('theme', 'light');
+        const prefersDark =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+        if (theme === 'dark' || (!hasStoredTheme && prefersDark)) {
+            theme = toggle ? 'light' : 'dark';
         } else {
-            if (toggle) {
-                theme = 'dark';
-                document.documentElement.classList.add("dark");
-            } else {
-                theme = 'light';
-                document.documentElement.classList.remove("dark");
-            }
+            theme = toggle ? 'dark' : 'light';
         }
-        this.set("theme", theme);
+
+        document.documentElement.classList.toggle('dark', theme === 'dark');
+        this.set('theme', theme);
         this.themeChangeEvent.detail.theme = theme;
         document.dispatchEvent(this.themeChangeEvent);
     }
 
     get(what, byDefault = null) {
-        let sett = localStorage.getItem("tinyUPS");
-        if (sett && sett !== undefined) {
-            sett = JSON.parse(sett);
-            if (sett[what] !== undefined) {
+        try {
+            const raw = localStorage.getItem('tinyUPS');
+            if (!raw) return byDefault;
+            const sett = JSON.parse(raw);
+            if (sett && typeof sett === 'object' && sett[what] !== undefined) {
                 return sett[what];
-            } else {
-                return byDefault;
             }
+        } catch (_) {
+            // Fall through to default if localStorage is blocked or corrupted
         }
+        return byDefault;
     }
 
     set(what, value) {
-        let sett = localStorage.getItem("tinyUPS");
-        if (!sett || sett === undefined) {
-            sett = {};
-        } else {
-            sett = JSON.parse(sett);
-        }
-        localStorage.setItem("tinyUPS", JSON.stringify({...sett, [what]: value }));
+        try {
+            const raw = localStorage.getItem('tinyUPS');
+            const sett = raw ? JSON.parse(raw) : {};
+            const next = sett && typeof sett === 'object' ? { ...sett, [what]: value } : { [what]: value };
+            localStorage.setItem('tinyUPS', JSON.stringify(next));
+        } catch (_) {}
     }
 }
 
-window.settings = new Settings();
+export const settings = new Settings();
+window.settings = settings;
+export default settings;

@@ -1,27 +1,39 @@
-export default function Modal(selector) {
-    if (!selector) selector = "[data-modal-toggle]";
-    let el = document.querySelectorAll(selector);
-    //
-    [...el].forEach(function (item) {
-        let dialog = document.querySelector(item.dataset.modalToggle) ?? document.getElementById(item.dataset.modalToggle);
-        if(dialog) {
-            let close = dialog?.querySelectorAll('.modal-close');
-            let getAll = document.querySelectorAll('.modal');
-            item.addEventListener('click', function (e) {
-                dialog.classList.add('show');
-                // document.body.classList.add('overflow-hidden');
-                getAll.forEach(function (getItem) {
-                    getItem !== dialog && getItem.classList.remove('show');
-                });
+/**
+ * Vanilla modal controller supporting [data-modal-toggle], .modal-close,
+ * backdrop clicks, and Escape key dismissal.
+ *
+ * @param {string} [selector='[data-modal-toggle]']
+ */
+export default function Modal(selector = '[data-modal-toggle]') {
+    const triggers = document.querySelectorAll(selector || '[data-modal-toggle]');
+    const allModals = () => document.querySelectorAll('.modal');
+
+    triggers.forEach(item => {
+        const key = item.dataset.modalToggle;
+        const dialog = document.getElementById(key) || (key ? document.querySelector(key) : null);
+        if (!dialog) {
+            console.warn('(!) no such modal with selector: ' + key);
+            return;
+        }
+
+        item.addEventListener('click', () => {
+            allModals().forEach(m => {
+                if (m !== dialog) m.classList.remove('show');
             });
-            close?.forEach(function (item) {
-                item.addEventListener('click', function (e) {
-                    e.preventDefault();
-                    dialog.classList.remove('show');
-                    // document.body.classList.remove('overflow-hidden');
-                });
+            dialog.classList.add('show');
+        });
+
+        dialog.querySelectorAll('.modal-close, .modal-backdrop-overlay').forEach(closer => {
+            closer.addEventListener('click', e => {
+                e.preventDefault();
+                dialog.classList.remove('show');
             });
-        } else
-            console.warn('(!) no such modal with selector: ' + item.dataset.modalToggle);
+        });
+    });
+
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+            allModals().forEach(m => m.classList.remove('show'));
+        }
     });
 }

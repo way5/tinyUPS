@@ -13,10 +13,27 @@
 */
 
 #include "eemem.h"
+#include <cstdlib>
+#include <cstring>
 
 /**
- * @brief
- *
+ * @brief Helper to safely update a fixed-size C string in config_t.
+ *        Uses strlcpy so trailing bytes from longer previous strings are never retained
+ *        and oversized HTTP inputs can never overflow adjacent config fields.
+ */
+static bool updateStringField(char *dest, size_t destSize, const char *value)
+{
+    if (value == nullptr || destSize == 0)
+        return false;
+    size_t vs = strlen(value);
+    if (vs == 0 || vs >= destSize || strcmp(dest, value) == 0)
+        return false;
+    strlcpy(dest, value, destSize);
+    return true;
+}
+
+/**
+ * @brief Open NVS Preferences namespace
  */
 bool eeMemClass::begin()
 {
@@ -29,8 +46,7 @@ bool eeMemClass::begin()
 }
 
 /**
- * @brief
- *
+ * @brief Close NVS Preferences namespace
  */
 void eeMemClass::end()
 {
@@ -38,195 +54,96 @@ void eeMemClass::end()
 }
 
 /**
- * @brief
- *
- * @return true
- * @return false
+ * @brief Load configuration from NVS or initialize defaults if empty / size-mismatched
  */
 void eeMemClass::init()
 {
-    char *b;
-    begin();
-    size_t cfgS = 0;
-    cfgS = pref.getBytesLength(eepromFName);
-    if (!cfgS)
+    if (!begin())
+        return;
+
+    size_t cfgS = pref.getBytesLength(eepromFName);
+    if (cfgS != sizeof(config))
     {
-        __DL("(!) eemem seems empty");
-        // nvs erase partition
+        // Guard against empty NVS or firmware struct size mismatch to prevent .bss overflow
+        __DL("(!) eemem empty or size mismatch, writing defaults");
         pref.clear();
         pref.putBytes(eepromFName, &config, sizeof(config));
     }
     else
     {
-        _CHB(b, cfgS);
-        pref.getBytes(eepromFName, b, cfgS);
-        memcpy(&config, reinterpret_cast<config_t *>(b), cfgS);
-        _CHBD(b);
+        config_t tmp;
+        size_t readBytes = pref.getBytes(eepromFName, &tmp, sizeof(tmp));
+        if (readBytes == sizeof(config))
+        {
+            memcpy(&config, &tmp, sizeof(config));
+        }
     }
     end();
 }
 
 /**
  * @brief Restore eemem factory defaults
- *
  */
 void eeMemClass::restore()
 {
     config_t cf;
-    begin();
+    if (!begin())
+        return;
     pref.clear();
     pref.putBytes(eepromFName, &cf, sizeof(cf));
     end();
 }
 
 /**
- * @brief
- *
- * @return true
- * @return false
+ * @brief Persist current in-memory config struct to NVS
  */
 bool eeMemClass::commit()
 {
-    begin();
-    pref.putBytes(eepromFName, &config, sizeof(config));
+    if (!begin())
+        return false;
+    size_t written = pref.putBytes(eepromFName, &config, sizeof(config));
     end();
-    return true;
+    return (written == sizeof(config));
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setSSID(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.ssid, value) != 0)
-    {
-        memcpy(config.ssid, value, vs);
-        return true;
-    }
-    return false;
+    return updateStringField(config.ssid, sizeof(config.ssid), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setSSIDKEY(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.ssidkey, value) != 0)
-    {
-        memcpy(config.ssidkey, value, vs);
-        return true;
-    }
-    return false;
+    return updateStringField(config.ssidkey, sizeof(config.ssidkey), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setAdmLogin(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.admLogin, value) != 0)
-    {
-        memcpy(config.admLogin, value, vs);
-        return true;
-    }
-    return false;
+    return updateStringField(config.admLogin, sizeof(config.admLogin), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setAdmPassw(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.admPassw, value) != 0)
-    {
-        strcpy(config.admPassw, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.admPassw, sizeof(config.admPassw), value);
 }
 
-/**
- * @brief Setting new AP access key
- *
- * @param value
- * @return true
- * @return false
- */
-bool eeMemClass::setApKey(const char *value) {
-    size_t vs = strlen(value);
-    if(vs != 0 && strcmp(config.apkey, value) != 0) {
-        strcpy(config.apkey, value);
-        return true;
-    }
-    return false;
+bool eeMemClass::setApKey(const char *value)
+{
+    return updateStringField(config.apkey, sizeof(config.apkey), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setNTPServer(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.ntpServer, value) != 0)
-    {
-        strcpy(config.ntpServer, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.ntpServer, sizeof(config.ntpServer), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setNTPServerFB(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.ntpServerFB, value) != 0)
-    {
-        strcpy(config.ntpServerFB, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.ntpServerFB, sizeof(config.ntpServerFB), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setNTPSyncInterval(uint16_t &value)
 {
-    if (config.ntpSyncInterval != value)
+    if (value >= 60 && config.ntpSyncInterval != value)
     {
         config.ntpSyncInterval = value;
         return true;
@@ -234,37 +151,28 @@ bool eeMemClass::setNTPSyncInterval(uint16_t &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setNTPTimeOffset(const char *value)
 {
-    size_t vs = strlen(value);
-    int b = atoi(value);
-    if (vs != 0 && config.ntpTimeOffset != b)
+    if (value == nullptr || strlen(value) == 0)
+        return false;
+    long b = strtol(value, nullptr, 10);
+    // Clamp UTC hour offset to valid timezone range [-12, +14]
+    if (b < -12 || b > 14)
+        return false;
+    if (config.ntpTimeOffset != static_cast<int8_t>(b))
     {
-        config.ntpTimeOffset = b;
+        config.ntpTimeOffset = static_cast<int8_t>(b);
         return true;
     }
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setNTPDaylightOffset(const char *value)
 {
-    size_t vs = strlen(value);
-    int32_t b = atoi(value);
-    if (vs != 0 && config.ntpDaylightOffset != b)
+    if (value == nullptr || strlen(value) == 0)
+        return false;
+    int32_t b = static_cast<int32_t>(strtol(value, nullptr, 10));
+    if (config.ntpDaylightOffset != b)
     {
         config.ntpDaylightOffset = b;
         return true;
@@ -272,13 +180,6 @@ bool eeMemClass::setNTPDaylightOffset(const char *value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setBatteryTempLT(float &value)
 {
     if (config.batteryTempLT != value)
@@ -289,13 +190,6 @@ bool eeMemClass::setBatteryTempLT(float &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setBatteryTempUT(float &value)
 {
     if (config.batteryTempUT != value)
@@ -306,13 +200,6 @@ bool eeMemClass::setBatteryTempUT(float &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setDeviceTempLT(float &value)
 {
     if (config.deviceTempLT != value)
@@ -323,13 +210,6 @@ bool eeMemClass::setDeviceTempLT(float &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setDeviceTempUT(float &value)
 {
     if (config.deviceTempUT != value)
@@ -340,16 +220,9 @@ bool eeMemClass::setDeviceTempUT(float &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setSNMPPort(uint16_t &value)
 {
-    if (config.snmpPort != value)
+    if (value > 0 && config.snmpPort != value)
     {
         config.snmpPort = value;
         return true;
@@ -357,16 +230,9 @@ bool eeMemClass::setSNMPPort(uint16_t &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setSNMPTrapPort(uint16_t &value)
 {
-    if (config.snmpTrapPort != value)
+    if (value > 0 && config.snmpTrapPort != value)
     {
         config.snmpTrapPort = value;
         return true;
@@ -374,13 +240,6 @@ bool eeMemClass::setSNMPTrapPort(uint16_t &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setUPSAdvConfigShutoffDelay(uint16_t &value)
 {
     if (config.upsAdvConfigShutoffDelay != value)
@@ -391,13 +250,6 @@ bool eeMemClass::setUPSAdvConfigShutoffDelay(uint16_t &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setUPSAdvConfigReturnDelay(uint16_t &value)
 {
     if (config.upsAdvConfigReturnDelay != value)
@@ -408,13 +260,6 @@ bool eeMemClass::setUPSAdvConfigReturnDelay(uint16_t &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setUPSAdvConfigLowBatteryRunTime(uint8_t &value)
 {
     if (config.upsAdvConfigLowBatteryRunTime != value)
@@ -425,34 +270,14 @@ bool eeMemClass::setUPSAdvConfigLowBatteryRunTime(uint8_t &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setBatteryLastReplaceDate(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.BatteryLastReplaceDate, value) != 0)
-    {
-        strcpy(config.BatteryLastReplaceDate, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.BatteryLastReplaceDate, sizeof(config.BatteryLastReplaceDate), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setAuthTimeoutMax(uint16_t &value)
 {
-    if (config.authTimeoutMax != value)
+    if (value >= 60 && config.authTimeoutMax != value)
     {
         config.authTimeoutMax = value;
         return true;
@@ -460,92 +285,27 @@ bool eeMemClass::setAuthTimeoutMax(uint16_t &value)
     return false;
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setGetCN(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.snmpGetCN, value) != 0)
-    {
-        strcpy(config.snmpGetCN, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.snmpGetCN, sizeof(config.snmpGetCN), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setSetCN(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.snmpSetCN, value) != 0)
-    {
-        strcpy(config.snmpSetCN, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.snmpSetCN, sizeof(config.snmpSetCN), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setTrapCN(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.snmpTrapCN, value) != 0)
-    {
-        strcpy(config.snmpTrapCN, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.snmpTrapCN, sizeof(config.snmpTrapCN), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setSysContact(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.sysContact, value) != 0)
-    {
-        strcpy(config.sysContact, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.sysContact, sizeof(config.sysContact), value);
 }
 
-/**
- * @brief
- *
- * @param value
- * @return true
- * @return false
-*/
 bool eeMemClass::setSysLocation(const char *value)
 {
-    size_t vs = strlen(value);
-    if (vs != 0 && strcmp(config.sysLocation, value) != 0)
-    {
-        strcpy(config.sysLocation, value);
-        return true;
-    }
-    return false;
+    return updateStringField(config.sysLocation, sizeof(config.sysLocation), value);
 }

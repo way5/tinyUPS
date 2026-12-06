@@ -15,20 +15,29 @@ static size_t decode_ber_longform_integer(const uint8_t* buf, long* decoded_inte
     return i;
 }
 
-static size_t decode_ber_length_integer(const uint8_t* buf, int* decoded_integer, int){
+static size_t decode_ber_length_integer(const uint8_t* buf, int* decoded_integer, int max_len){
+    if(max_len < 1) {
+        return 0;
+    }
     if(*buf <= 127) {
         *decoded_integer = *buf;
         return 1;
     } else {
         int numBytes = *buf & 0x7F;
-        int special_length = 0;
+        // Reject indefinite lengths (0), >4-byte lengths, or truncated length headers
+        if(numBytes == 0 || numBytes > 4 || (numBytes + 1) > max_len) {
+            return 0;
+        }
+        uint32_t special_length = 0;
         for(int k = 0; k < numBytes; k++){
             buf++;
-            special_length <<= 8;
-            special_length |= *buf;
+            special_length = (special_length << 8) | *buf;
         }
-        *decoded_integer = special_length;
-        return numBytes + 1;
+        if(special_length > static_cast<uint32_t>(INT_MAX)) {
+            return 0;
+        }
+        *decoded_integer = static_cast<int>(special_length);
+        return static_cast<size_t>(numBytes + 1);
     }
 }
 
@@ -44,13 +53,18 @@ int BER_CONTAINER::fromBuffer(const uint8_t *buf, size_t max_len) {
         return SNMP_BUFFER_ERROR_TYPE_MISMATCH;
     }
     ptr++; // type
-    ptr += decode_ber_length_integer(ptr, &_length, max_len);
-    if((size_t)_length + 2 > max_len){
+    size_t lenBytes = decode_ber_length_integer(ptr, &_length, static_cast<int>(max_len - 1));
+    if(lenBytes == 0 || _length < 0){
+        return SNMP_BUFFER_ERROR_MAX_LEN_EXCEEDED;
+    }
+    ptr += lenBytes;
+    size_t headerLen = static_cast<size_t>(ptr - buf);
+    if(headerLen + static_cast<size_t>(_length) > max_len){
         // length of object is too big to read in
         return SNMP_BUFFER_ERROR_MAX_LEN_EXCEEDED;
     }
 
-    return ptr - buf;
+    return static_cast<int>(headerLen);
 }
 
 int NetworkAddress::fromBuffer(const uint8_t *buf, size_t max_len){
@@ -116,9 +130,11 @@ int OctetType::fromBuffer(const uint8_t *buf, size_t max_len){
 int OpaqueType::fromBuffer(const uint8_t *buf, size_t max_len){
     int i = BER_CONTAINER::fromBuffer(buf, max_len);
     CHECK_DECODE_ERR(i);
+    if(_length <= 0 || _length > SNMP_OCTET_MAX_LENGTH) return SNMP_BUFFER_ERROR_OCTET_TOO_BIG;
     const uint8_t* ptr = buf + i;
 
     _value = (uint8_t*)calloc(_length, sizeof(char));
+    if(!_value) return SNMP_BUFFER_ERROR_MAX_LEN_EXCEEDED;
     memcpy(_value, (char*)ptr, _length);
     _dataLength = _length;
 
@@ -128,6 +144,7 @@ int OpaqueType::fromBuffer(const uint8_t *buf, size_t max_len){
 int OIDType::fromBuffer(const uint8_t *buf, size_t max_len){
     int j = BER_CONTAINER::fromBuffer(buf, max_len);
     CHECK_DECODE_ERR(j);
+    if(_length < 1) return SNMP_BUFFER_ERROR_INVALID_OID;
     const uint8_t* dataPtr = buf + j;
 
     if(*dataPtr != 0x2b) return SNMP_BUFFER_ERROR_INVALID_OID;
@@ -135,7 +152,7 @@ int OIDType::fromBuffer(const uint8_t *buf, size_t max_len){
     this->data.assign(dataPtr, dataPtr + _length);
     this->valid = true;
 
-    return _length + 2;
+    return _length + j;
 }
 
 static inline void long_to_buf(char* buf, long l, short r = 0){

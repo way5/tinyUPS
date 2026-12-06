@@ -6,33 +6,10 @@
 # Author: Sergey Ko                                                                 #
 # Last Modified: Sunday, 8th June 2025 1:24:26 am                                   #
 # Modified By: Sergey Ko                                                            #
-# License: GPL-3.0 (https://www.gnu.org/licenses/gpl-3.0.txt)                      #
+# License: GPL-3.0 (https://www.gnu.org/licenses/gpl-3.0.txt)                       #
 #####################################################################################
 # CHANGELOG:                                                                        #
 #####################################################################################
-*/
-/* NOTE:
-    ******** DEVELOPERs' MEMO
-
-    1. print struct tm data via printf()
-        %A	Full weekday name
-        %B	Full month name
-        %d	Day of the month
-        %Y	Year
-        %H	Hour in 24h format
-        %I	Hour in 12h format
-        %M	Minute
-        %S	Second
-    2. struct tm:
-        tm_sec: seconds after the minute;
-        tm_min: minutes after the hour;
-        tm_hour: hours since midnight;
-        tm_mday: day of the month;
-        tm_year: years since 1900;
-        tm_wday: days since Sunday;
-        tm_yday: days since January 1;
-        tm_isdst: Daylight Saving Time flag;
-
 */
 
 #ifndef NTPCCLASS_H
@@ -52,17 +29,23 @@ public:
     tm getTS();
     time_t getEpoch();
     status_t loop();
-    void getDatetime(char *b, const char *format = nullptr);
+    void getDatetime(char *b, const char *format = nullptr, size_t maxLen = 64);
     // returns uptime in hundreds of second
     unsigned long uptimeSNMP();
-    void uptimeHR(char *buffer);
+    void uptimeHR(char *buffer, size_t maxLen = 68);
     unsigned long uptimeSeconds();
     void timestampToString(char *buffer);
     unsigned long getTimestamp();
     status_t forceUpdate();
+    // Triggers an asynchronous NTP sync on the next loop() tick (safe from AsyncTCP)
+    void requestSync() { _syncRequested = true; }
+    bool isSynced() const { return _startTime != 0; }
 
 protected:
-    time_t _last_update = 0;
+    // Use unsigned long matching millis() to survive 49.7-day wraparound cleanly
+    unsigned long _last_update = 0;
+    bool _hasSyncedOnce = false;
+    volatile bool _syncRequested = false;
     time_t _startTime = 0;
 };
 

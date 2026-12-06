@@ -5,17 +5,89 @@ const BrowserSyncPlugin = require('browser-sync-webpack-plugin');
 const CssMinimizerPlugin = require('css-minimizer-webpack-plugin');
 const CompressionPlugin = require('compression-webpack-plugin');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
-// See: https://www.npmjs.com/package/imagemin-webpack-plugin
-// const ImageminPlugin = require('imagemin-webpack-plugin').default;
-// const imageminMozjpeg = require('imagemin-mozjpeg');
 const TerserWPPlugin = require('terser-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const RemovePlugin = require('remove-files-webpack-plugin');
-// const HTMLInlineCSSWebpackPlugin = require("html-inline-css-webpack-plugin");
-// const InlineChunkHtmlPlugin = require('inline-chunk-html-plugin');
+const pkg = require('./package.json');
+const conf = require('./configure.json');
 
 const isProduction = process.env.NODE_ENV === 'production';
 const webDataDir = path.resolve(__dirname, 'web/data');
+
+const plugins = [
+    // Inject only version strings instead of bundling full package.json / configure.json
+    new webpack.DefinePlugin({
+        __UI_VER__: JSON.stringify(pkg.version),
+        __FW_VER__: JSON.stringify(conf.version)
+    }),
+    new HtmlWebpackPlugin({
+        filename: 'i.htm',
+        template: 'web/src/index.html',
+        minify: isProduction,
+        hash: isProduction,
+        chunks: ['c', 'i']
+    }),
+    new HtmlWebpackPlugin({
+        filename: 's.htm',
+        template: 'web/src/setup.html',
+        minify: isProduction,
+        hash: isProduction,
+        chunks: ['c', 's']
+    }),
+    new HtmlWebpackPlugin({
+        filename: 'l.htm',
+        template: 'web/src/login.html',
+        minify: isProduction,
+        hash: isProduction,
+        chunks: ['c', 'l']
+    }),
+    new HtmlWebpackPlugin({
+        filename: 'e.htm',
+        template: 'web/src/error.html',
+        minify: isProduction,
+        hash: isProduction,
+        chunks: ['c', 'e']
+    }),
+    new MiniCssExtractPlugin(),
+    new CompressionPlugin({
+        test: /\.(js|css|svg|ico|htm)$/i,
+        algorithm: 'gzip',
+        compressionOptions: {
+            level: 9
+        },
+        minRatio: 1,
+        threshold: 0,
+        filename: isProduction ? '[base]' : '[base].gz',
+        deleteOriginalAssets: isProduction
+    }),
+    new RemovePlugin({
+        after: {
+            root: webDataDir,
+            test: [
+                {
+                    folder: '.',
+                    method: absoluteItemPath => /\.(gz|map)$/m.test(absoluteItemPath),
+                    recursive: true
+                }
+            ],
+            emulate: !isProduction,
+            log: false,
+            trash: false
+        }
+    })
+];
+
+if (!isProduction) {
+    plugins.push(
+        new BrowserSyncPlugin({
+            host: 'localhost',
+            port: 8880,
+            server: {
+                baseDir: [webDataDir]
+            }
+        })
+    );
+}
 
 const config = {
     entry: {
@@ -39,118 +111,14 @@ const config = {
     },
     devtool: !isProduction ? 'source-map' : false,
     output: {
-        // Clean the output directory before emit.
         clean: true,
         path: webDataDir,
         filename: '[name].js'
     },
     resolve: {
-        // alias: {
-        //     components: path.resolve(__dirname, "components/"),
-        // },
-        modules: [
-            // Tell webpack what directories should be searched when resolving modules
-            path.resolve(__dirname, 'node_modules/')
-        ]
-        // extensions: [
-        //     '.js', '.css', '.scss', '...'
-        // ]
+        modules: [path.resolve(__dirname, 'node_modules/')]
     },
-    plugins: [
-        new webpack.ProvidePlugin({
-            $: 'jquery',
-            jQuery: 'jquery'
-        }),
-        // see: https://github.com/jantimon/html-webpack-plugin
-        new HtmlWebpackPlugin({
-            filename: 'i.htm',
-            template: 'web/src/index.html',
-            minify: isProduction,
-            chunks: ['c', 'i']
-        }),
-        new HtmlWebpackPlugin({
-            filename: 's.htm',
-            template: 'web/src/setup.html',
-            minify: isProduction,
-            chunks: ['c', 's']
-        }),
-        new HtmlWebpackPlugin({
-            filename: 'l.htm',
-            template: 'web/src/login.html',
-            minify: isProduction,
-            chunks: ['c', 'l']
-        }),
-        new HtmlWebpackPlugin({
-            filename: 'e.htm',
-            template: 'web/src/error.html',
-            minify: isProduction,
-            chunks: ['c', 'e']
-        }),
-        // See: https://github.com/webpack-contrib/mini-css-extract-plugin
-        new MiniCssExtractPlugin(),
-        // See: https://webpack.js.org/plugins/compression-webpack-plugin/
-        new CompressionPlugin({
-            test: /\.(js|css|svg|ico|htm)$/i,
-            algorithm: 'gzip',
-            compressionOptions: {
-                level: 9
-            },
-            minRatio: 1,
-            threshold: 0,
-            filename: isProduction ? '[base]' : '[base].gz',
-            deleteOriginalAssets: isProduction ? true : false
-        }),
-        // (isProduction ? new InlineChunkHtmlPlugin(HtmlWebpackPlugin, [/(i.ch|s.ch|l.ch|e.ch)/]) : null),
-        // (isProduction ? new HTMLInlineCSSWebpackPlugin.default() : null),
-        // See: https://github.com/Amaimersion/remove-files-webpack-plugin
-        new RemovePlugin({
-            before: {
-                // parameters for "before normal compilation" stage.
-            },
-            watch: {
-                // parameters for "before watch compilation" stage.
-            },
-            after: {
-                // parameters for "after normal and watch compilation" stage.
-                root: webDataDir,
-                test: [
-                    {
-                        folder: '.',
-                        method: absoluteItemPath => {
-                            // return new RegExp(/\.(gz|map|ch.js|ch.css)$/, "m").test(
-                            return new RegExp(/\.(gz|map)$/, 'm').test(absoluteItemPath);
-                        },
-                        recursive: true
-                    }
-                ],
-                emulate: !isProduction,
-                log: false,
-                trash: false
-            }
-        }),
-        // new ImageminPlugin({
-        //     test: /.(jpe?g|png|gif|svg)$/i,
-        //     disable: !isProduction,
-        //     pngquant: {
-        //       quality: '95-100'
-        //     },
-        //     plugins: [
-        //         imageminMozjpeg({
-        //           quality: 100,
-        //           progressive: true
-        //         })
-        //     ]
-        //  }),
-        new BrowserSyncPlugin({
-            host: 'localhost',
-            port: 8880,
-            server: {
-                baseDir: [webDataDir]
-            }
-        })
-        // Add your plugins here
-        // Learn more about plugins from https://webpack.js.org/configuration/plugins/
-    ],
+    plugins,
     module: {
         rules: [
             {
@@ -158,10 +126,9 @@ const config = {
                 exclude: [/node_modules/, /web\/data/],
                 use: [
                     {
-                        // supporting old browsers
                         loader: 'esbuild-loader',
                         options: {
-                            target: 'es2015'
+                            target: 'es2020'
                         }
                     }
                 ]
@@ -181,38 +148,34 @@ const config = {
                 test: /\.((c|sa|sc)ss)$/i,
                 use: [
                     MiniCssExtractPlugin.loader,
-                    "css-loader",
+                    'css-loader',
                     {
                         loader: 'postcss-loader',
                         options: {
                             postcssOptions: {
                                 plugins: [
-                                    require('postcss-nested'),
                                     require('@tailwindcss/nesting'),
                                     require('tailwindcss'),
-                                    require('autoprefixer'),
+                                    require('autoprefixer')
                                 ]
                             }
                         }
                     },
-                    "sass-loader"
+                    'sass-loader'
                 ]
             },
             {
-                test: /\.(eot|ttf|woff|woff2)$/i,
-                type: 'asset',
+                test: /\.(woff2)$/i,
+                type: 'asset/resource',
                 generator: {
                     filename: '[name][ext]'
                 }
             }
-            // Add your rules for custom modules here
-            // Learn more about loaders from https://webpack.js.org/loaders/
         ]
     },
     optimization: {
         minimize: isProduction,
         minimizer: [
-            // See: https://github.com/webpack-contrib/css-minimizer-webpack-plugin
             new CssMinimizerPlugin({
                 minimizerOptions: {
                     preset: [
@@ -226,21 +189,16 @@ const config = {
                 }
             }),
             new TerserWPPlugin({
-                minify: TerserWPPlugin.uglifyJsMinify,
+                minify: TerserWPPlugin.terserMinify,
                 test: /\.js(\?.*)?$/i,
-                // terserOptions options will be passed to uglify-js
-                // See: https://github.com/mishoo/UglifyJS#minify-options
                 terserOptions: {
-                    ie: true,
-                    webkit: true,
-                    v8: true,
+                    ecma: 2020,
                     compress: {
-                        annotations: false,
-                        dead_code: true,
+                        passes: 2,
+                        dead_code: true
                     },
-                    output: {
-                        annotations: false,
-                        comments: false,
+                    format: {
+                        comments: false
                     }
                 },
                 extractComments: false
@@ -250,10 +208,6 @@ const config = {
 };
 
 module.exports = () => {
-    if (isProduction) {
-        config.mode = 'production';
-    } else {
-        config.mode = 'development';
-    }
+    config.mode = isProduction ? 'production' : 'development';
     return config;
 };

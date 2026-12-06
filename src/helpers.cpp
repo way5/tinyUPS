@@ -13,10 +13,13 @@
 */
 
 #include "helpers.h"
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
 
 /**
  * @brief Converts floating point value to string
- *        and APPENDS it to the buffer
+ *        and APPENDS it to the buffer (stack-allocated formatting to avoid heap fragmentation)
  *
  * @param val
  * @param buffer
@@ -24,138 +27,139 @@
  */
 void val2str(float val, char *buffer, uint8_t prec)
 {
-    uint16_t int1 = 0;
-    uint16_t fract1 = 0;
-    uint8_t blen = strlen(buffer);
-    float exp = 0;
-    char *b0;
-    _CHB(b0, 24);
-    char point = '.';
+    if (buffer == nullptr)
+        return;
+
+    // Guard against NaN / Inf so JSON serializers never emit invalid numeric tokens
+    if (!std::isfinite(val))
+    {
+        strcat(buffer, "0.00");
+        return;
+    }
+
+    size_t blen = strlen(buffer);
+    char b0[32] = {0};
     uint8_t cntr1 = 0;
     uint8_t negative = 0;
-    // check if negative
-    if (val < 0)
+
+    if (val < 0.0f)
     {
         negative = 1;
-        // *buffer = '-';
-        val *= -1;
-        // buffer++;
+        val = -val;
     }
-    // fraction length
-    exp = pow(10, prec);
-    // separate the number
-    int1 = (uint16_t)val;
-    fract1 = (uint16_t)((val - (float)int1) * exp);
-    // fraction part
-    while (prec)
+
+    // Limit precision so the fractional part fits comfortably within uint32_t and b0
+    if (prec > 6)
+        prec = 6;
+
+    float exp = powf(10.0f, prec);
+    uint32_t int1 = static_cast<uint32_t>(val);
+    uint32_t fract1 = static_cast<uint32_t>((val - static_cast<float>(int1)) * exp + 0.5f);
+
+    // Handle rounding carry into the integer part (e.g., 1.999 rounded to 2 decimals)
+    uint32_t expInt = static_cast<uint32_t>(exp + 0.5f);
+    if (expInt > 0 && fract1 >= expInt)
     {
-        if (fract1 != 0)
-        {
-            b0[cntr1] = (fract1 % 10) + '0';
-            fract1 /= 10;
-        }
-        else
-        {
-            b0[cntr1] = '0';
-        }
-        prec--;
-        cntr1++;
+        int1 += 1;
+        fract1 -= expInt;
     }
-    // point
-    b0[cntr1] = point;
-    cntr1++;
-    // integer part
+
+    // Build fractional digits in reverse order
+    while (prec > 0 && cntr1 < sizeof(b0) - 2)
+    {
+        b0[cntr1++] = static_cast<char>((fract1 % 10) + '0');
+        fract1 /= 10;
+        prec--;
+    }
+
+    // Decimal point
+    if (cntr1 < sizeof(b0) - 2)
+    {
+        b0[cntr1++] = '.';
+    }
+
+    // Integer part in reverse order
     if (int1 != 0)
     {
-        while (int1)
+        while (int1 > 0 && cntr1 < sizeof(b0) - 2)
         {
-            b0[cntr1] = (int1 % 10) + '0';
+            b0[cntr1++] = static_cast<char>((int1 % 10) + '0');
             int1 /= 10;
-            cntr1++;
         }
     }
     else
     {
-        b0[cntr1] = '0';
-        cntr1++;
+        b0[cntr1++] = '0';
     }
-    if (negative)
+
+    if (negative && cntr1 < sizeof(b0) - 1)
     {
-        b0[cntr1] = '-';
-        cntr1++;
+        b0[cntr1++] = '-';
     }
-    while (cntr1)
+
+    // Reverse into destination buffer and ensure null termination
+    while (cntr1 > 0)
     {
-        *(buffer + blen) = b0[(cntr1 - 1)];
-        blen++;
-        cntr1--;
+        buffer[blen++] = b0[--cntr1];
     }
-    _CHBD(b0);
+    buffer[blen] = '\0';
 }
 
 /**
- * @brief Converts val to string and
- *        APPENDS it to buffer
+ * @brief Converts signed long to string and APPENDS it to buffer
+ *        (stack-allocated to prevent heap fragmentation)
  *
- * @param str
+ * @param val
  * @param buffer
  */
 void val2str(long val, char *buffer)
 {
+    if (buffer == nullptr)
+        return;
+
+    size_t blen = strlen(buffer);
+    if (val == 0)
+    {
+        // Append '0' at the end of existing content rather than overwriting buffer[0]
+        buffer[blen++] = '0';
+        buffer[blen] = '\0';
+        return;
+    }
+
+    char b0[24] = {0};
     uint8_t cntr1 = 0;
-    uint8_t negative = 0;
-    uint8_t blen = strlen(buffer);
-    char *b0;
-    _CHB(b0, 24);
-    if (val != 0)
+    bool negative = (val < 0);
+    // Use unsigned magnitude so LONG_MIN negates without signed overflow UB
+    unsigned long uval = negative ? (0UL - static_cast<unsigned long>(val)) : static_cast<unsigned long>(val);
+
+    while (uval > 0 && cntr1 < sizeof(b0) - 2)
     {
-        if (val < 0)
-        {
-            negative = 1;
-            val *= -1;
-        }
-        // b0 contains string characters in reversed order
-        while (val)
-        {
-            b0[cntr1] = (val % 10) + '0';
-            val /= 10;
-            cntr1++;
-        }
-        if (negative)
-        {
-            b0[cntr1] = '-';
-            cntr1++;
-        }
-        while (cntr1)
-        {
-            *(buffer + blen) = b0[(cntr1 - 1)];
-            blen++;
-            cntr1--;
-        }
+        b0[cntr1++] = static_cast<char>((uval % 10UL) + '0');
+        uval /= 10UL;
     }
-    else
+
+    if (negative)
     {
-        *buffer = '0';
+        b0[cntr1++] = '-';
     }
-    _CHBD(b0);
+
+    while (cntr1 > 0)
+    {
+        buffer[blen++] = b0[--cntr1];
+    }
+    buffer[blen] = '\0';
 }
 
 /**
- * @brief
- *
- * @param val
- * @param buffer
+ * @brief Converts unsigned int to string and appends to buffer
  */
 void val2str(unsigned int val, char *buffer)
 {
-    val2str(static_cast<long>(val), buffer);
+    val2str(static_cast<unsigned long>(val), buffer);
 }
 
 /**
- * @brief
- *
- * @param val
- * @param buffer
+ * @brief Converts int to string and appends to buffer
  */
 void val2str(int val, char *buffer)
 {
@@ -163,89 +167,106 @@ void val2str(int val, char *buffer)
 }
 
 /**
- * @brief
- *
- * @param val
- * @param buffer
+ * @brief Converts unsigned long to string and appends to buffer
  */
 void val2str(unsigned long val, char *buffer)
 {
-    val2str(static_cast<long>(val), buffer);
+    if (buffer == nullptr)
+        return;
+
+    size_t blen = strlen(buffer);
+    if (val == 0)
+    {
+        buffer[blen++] = '0';
+        buffer[blen] = '\0';
+        return;
+    }
+
+    char b0[24] = {0};
+    uint8_t cntr1 = 0;
+    while (val > 0 && cntr1 < sizeof(b0) - 1)
+    {
+        b0[cntr1++] = static_cast<char>((val % 10UL) + '0');
+        val /= 10UL;
+    }
+    while (cntr1 > 0)
+    {
+        buffer[blen++] = b0[--cntr1];
+    }
+    buffer[blen] = '\0';
 }
 
 /**
- * @brief Converts char array into digit (NOT FOR FLOATs)
+ * @brief Converts char array into signed long (NOT FOR FLOATs)
  *
  * @param buffer
  * @param val
  */
 void str2val(char *buffer, long *val)
 {
-    int16_t slen = (int16_t)strlen(buffer);
-    uint32_t mult = 1;
-    *val = 0;
-    // process buffer
-    while (slen >= 0)
-    {
-        // if negative
-        if (*(buffer + slen) == '-')
-        {
-            *val *= -1;
-            break;
-        }
-        if (*(buffer + slen) != '\0')
-        {
-            *val += (*(buffer + slen) - '0') * mult;
-            mult *= 10;
-        }
-        slen--;
-    }
-}
-
-void str2val(char *buffer, unsigned long *val)
-{
-    str2val(buffer, reinterpret_cast<long *>(val));
-}
-
-void str2val(char *buffer, int *val)
-{
-    str2val(buffer, reinterpret_cast<long *>(val));
-}
-
-void str2val(char *buffer, unsigned int *val)
-{
-    str2val(buffer, reinterpret_cast<long *>(val));
+    if (buffer == nullptr || val == nullptr)
+        return;
+    *val = strtol(buffer, nullptr, 10);
 }
 
 /**
- * @brief Helper for date conversion functions
+ * @brief Converts char array into unsigned long without strict-aliasing UB
+ */
+void str2val(char *buffer, unsigned long *val)
+{
+    if (buffer == nullptr || val == nullptr)
+        return;
+    *val = strtoul(buffer, nullptr, 10);
+}
+
+/**
+ * @brief Converts char array into int without strict-aliasing UB
+ */
+void str2val(char *buffer, int *val)
+{
+    if (buffer == nullptr || val == nullptr)
+        return;
+    *val = static_cast<int>(strtol(buffer, nullptr, 10));
+}
+
+/**
+ * @brief Converts char array into unsigned int without strict-aliasing UB
+ */
+void str2val(char *buffer, unsigned int *val)
+{
+    if (buffer == nullptr || val == nullptr)
+        return;
+    *val = static_cast<unsigned int>(strtoul(buffer, nullptr, 10));
+}
+
+/**
+ * @brief Helper for date conversion functions; validates 6-digit mmddyy input
  *
  * @param str
  * @param d
  * @param m
  * @param y
+ * @return true if valid 6-digit string
  */
-inline void _helper_str2dt(const char *str, char *d, char *m, char *y)
+static inline bool _helper_str2dt(const char *str, char *d, char *m, char *y)
 {
-    uint8_t c = 0;
-    uint8_t i = 0;
-    while (c < 6)
+    if (str == nullptr || strlen(str) < 6)
     {
-        if (c >= 0 && c < 2)
-        {
-            *(m + i) = str[c];
-        }
-        else if (c >= 2 && c < 4)
-        {
-            *(d + i) = str[c];
-        }
-        else
-        {
-            *(y + i) = str[c];
-        }
-        c++;
-        i = (i == 1 ? 0 : (i + 1));
+        strcpy(m, "01");
+        strcpy(d, "01");
+        strcpy(y, "20");
+        return false;
     }
+    m[0] = str[0];
+    m[1] = str[1];
+    m[2] = '\0';
+    d[0] = str[2];
+    d[1] = str[3];
+    d[2] = '\0';
+    y[0] = str[4];
+    y[1] = str[5];
+    y[2] = '\0';
+    return true;
 }
 
 /**
@@ -253,16 +274,15 @@ inline void _helper_str2dt(const char *str, char *d, char *m, char *y)
  *       ex: 010220 (mmddyy) -> 2020-01-02
  *
  * @param str
- * @param buffer
+ * @param buffer (must be at least 11 bytes)
  */
 void str2dt(const char *str, char *buffer)
 {
-    char const *s = str;
     char y[3] = "";
     char m[3] = "";
     char d[3] = "";
-    _helper_str2dt(s, d, m, y);
-    sprintf(buffer, "20%s-%s-%s", y, m, d);
+    _helper_str2dt(str, d, m, y);
+    snprintf(buffer, 11, "20%s-%s-%s", y, m, d);
 }
 
 /**
@@ -270,56 +290,42 @@ void str2dt(const char *str, char *buffer)
  *       ex: 010220 (mmddyy) -> 01/02/20
  *
  * @param str
- * @param buffer
+ * @param buffer (must be at least 9 bytes)
  */
 void str2snmpdt(const char *str, char *buffer)
 {
-    char const *s = str;
     char y[3] = "";
     char m[3] = "";
     char d[3] = "";
-    _helper_str2dt(s, d, m, y);
-    sprintf(buffer, "%s/%s/%s", m, d, y);
+    _helper_str2dt(str, d, m, y);
+    snprintf(buffer, 9, "%s/%s/%s", m, d, y);
 }
 
 /**
- * @brief Converts formatted data string to format mmddyy
+ * @brief Converts formatted date string to format mmddyy
  *       ex: 2020-01-02 -> 010220 (mmddyy)
  *
  * @param dt
- * @param buffer
+ * @param buffer (must be at least 7 bytes)
  */
 void dt2str(const char *dt, char *buffer)
 {
-    uint8_t c = 2;
-    uint8_t i = 0;
-    char y[3] = "";
-    char m[3] = "";
-    char d[3] = "";
-    while (c < 10)
-    {
-        if (*(dt + c) == '-')
-        {
-            c++;
-            continue;
-        }
-        if (c >= 2 && c < 4)
-        {
-            *(y + i) = dt[c];
-        }
-        else if (c >= 5 && c < 7)
-        {
-            *(m + i) = dt[c];
-        }
-        else
-        {
-            *(d + i) = dt[c];
-        }
-        c++;
-        i = (i == 1 ? 0 : (i + 1));
-    }
-    // dummy check
-    if (!std::isdigit((int)*m) || !std::isdigit((int)*d) || !std::isdigit((int)*y))
+    if (dt == nullptr || buffer == nullptr || strlen(dt) < 10)
         return;
-    sprintf(buffer, "%s%s%s", m, d, y);
+
+    // Validate expected YYYY-MM-DD digit positions before extracting
+    if (!std::isdigit(static_cast<unsigned char>(dt[2])) ||
+        !std::isdigit(static_cast<unsigned char>(dt[3])) ||
+        !std::isdigit(static_cast<unsigned char>(dt[5])) ||
+        !std::isdigit(static_cast<unsigned char>(dt[6])) ||
+        !std::isdigit(static_cast<unsigned char>(dt[8])) ||
+        !std::isdigit(static_cast<unsigned char>(dt[9])))
+    {
+        return;
+    }
+
+    char y[3] = {dt[2], dt[3], '\0'};
+    char m[3] = {dt[5], dt[6], '\0'};
+    char d[3] = {dt[8], dt[9], '\0'};
+    snprintf(buffer, 7, "%s%s%s", m, d, y);
 }

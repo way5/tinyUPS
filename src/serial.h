@@ -85,8 +85,8 @@ void serialLoop()
         // can implement args here, split on space
         String buffer = Serial.readString();
 
-        __DF("> cmd: %s\n\n", buffer.substring(0, buffer.length()).c_str());
-        logsys.putts("(i) serial cmd: %s", buffer);
+        __DF("> cmd: %s\n\n", buffer.c_str());
+        logsys.putts("(i) serial cmd: %s", buffer.c_str());
 
         if (buffer.startsWith("?"))
         {
@@ -105,23 +105,32 @@ void serialLoop()
         }
         else if (buffer.startsWith("dropauth"))
         {
-            if (strlen(session.authToken) != 0)
+            uint8_t cleared = 0;
+            for (uint8_t i = 0; i < session_t::MAX_SESSIONS; i++)
             {
-                __DF("  targer: %s\n", session.authToken);
-                memset(session.authToken, '\0', sizeof(session.authToken));
-                __DL("  done\n");
+                if (session.slots[i].token[0] != '\0')
+                {
+                    memset(session.slots[i].token, '\0', sizeof(session.slots[i].token));
+                    session.slots[i].lastActivity = 0;
+                    cleared++;
+                }
+            }
+            if (cleared > 0)
+            {
+                __DF("  dropped %u active session(s)\n", cleared);
             }
             else
+            {
                 __DL("  there's no session yet\n");
+            }
         }
         else if (buffer.startsWith("freemem"))
         {
-            multi_heap_info_t *mem = new multi_heap_info_t();
-            heap_caps_get_info(mem, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            __DF("  Total free bytes:  %.2f kb\n", (mem->total_free_bytes / 1000.0));   // total currently free in all non-continues blocks
-            __DF("  Minimum free:      %.2f kb\n", (mem->minimum_free_bytes / 1000.0)); // minimum free ever
-            __DF("  Largest free:      %.2f kb\n", (mem->largest_free_block / 1000.0)); // largest continues block to allocate big array
-            delete mem;
+            multi_heap_info_t mem;
+            heap_caps_get_info(&mem, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            __DF("  Total free bytes:  %.2f kb\n", (mem.total_free_bytes / 1000.0));   // total currently free in all non-continues blocks
+            __DF("  Minimum free:      %.2f kb\n", (mem.minimum_free_bytes / 1000.0)); // minimum free ever
+            __DF("  Largest free:      %.2f kb\n", (mem.largest_free_block / 1000.0)); // largest continues block to allocate big array
         }
         else if (buffer.startsWith("reboot"))
         {
@@ -166,7 +175,7 @@ void serialLoop()
                 __DL(" (i) AP key length must be 12+ symbols long");
                 goto serial_loop_end;
             }
-            strcpy(config.apkey, key.substring(0, 32).c_str());
+            strlcpy(config.apkey, key.c_str(), sizeof(config.apkey));
             eemem.commit();
             __DF(" (i) new AP key: %s\n", key.c_str());
             scheduleReboot(true);
@@ -234,11 +243,11 @@ void serialLoop()
         }
         else if (buffer.startsWith("battemp"))
         {
-            analog_thermistor_data_t *td = new analog_thermistor_data_t();
+            analog_thermistor_data_t td;
             float adcVal = monitor.readADCmV();
-            monitor.mVtoCelsius(adcVal, td);
-            __DF("  Rth = %.2f Ohm(s)\n", td->Rth);
-            __DF("  Temp = %.2f°C\n", td->temp);
+            monitor.mVtoCelsius(adcVal, &td);
+            __DF("  Rth = %.2f Ohm(s)\n", td.Rth);
+            __DF("  Temp = %.2f°C\n", td.temp);
         }
         else if (buffer.startsWith("genserial"))
         {
@@ -247,12 +256,10 @@ void serialLoop()
                 __DL("(!) internet connection required");
                 goto serial_loop_end;
             }
-            char *b;
-            uint16_t salt = random(10000, 0xFFFF);
-            _CHB(b, 64);
-            ntp.getDatetime(b, "%Y%m%d");
-            sprintf(config.upsSerialNumber, "%s.%d", b, salt);
-            _CHBD(b);
+            char b[10] = {0};
+            uint16_t salt = static_cast<uint16_t>(random(10000, 0xFFFF));
+            ntp.getDatetime(b, "%Y%m%d", sizeof(b));
+            snprintf(config.upsSerialNumber, sizeof(config.upsSerialNumber), "%.8s.%u", b, salt);
             __DF(" (i) ups serial number: %s\n", config.upsSerialNumber);
             eemem.commit();
         }
