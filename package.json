@@ -53,5 +53,13 @@
         "ohsnap-tailwind": "way5/ohsnap-tailwind",
         "tailwindcss-animated": "^2.0.0"
     },
-    "packageManager": "yarn@4.7.0"
+    "dependenciesMeta": {
+        "esbuild": {
+            "built": true
+        }
+    },
+    "allowScripts": {
+        "esbuild": true
+    },
+    "packageManager": "yarn@4.19.0"
 }
