@@ -60,10 +60,14 @@ const char resFavicon[] = "/favicon.ico";
 
 const char headerCookie[] = "Cookie";
 const char headerSetCookie[] = "Set-Cookie";
+const char headerIfNoneMatch[] = "If-None-Match";
+const char headerETag[] = "ETag";
+const char headerCacheControl[] = "Cache-Control";
+const char headerVary[] = "Vary";
 const char headerLocation[] = "Location";
 const char cookieName[] = "TINYUPSSID=";
-const char cookieNameReset[] = "TINYUPSSID=0; Max-Age=0";
-const char cookieName2[] = "; path=/; Max-Age=";
+const char cookieNameReset[] = "TINYUPSSID=0; Path=/; Max-Age=0";
+const char cookieName2[] = "; path=/; HttpOnly; SameSite=Lax; Max-Age=";
 
 const char mimeTextPlain[] = "text/plain";
 const char mimeTextHtml[] = "text/html";
@@ -85,7 +89,7 @@ const char maskDashbrd01[] = "{\"ip\":\"%s\",\"sm\":\"%s\",\"gw\":\"%s\",\"mac\"
 
 const char maskDashbrd02[] = "\"systmp\": %.2f,\"involt\":%d,\"infreq\":%d,\"outvolt\":%d,\"outfreq\":%d,\"battmp\":%.2f,"
                              "\"snmp\":%d,\"outst\":%d,\"battst\":%d,\"battdiast\":%d,\"battcap\":%d,";
-const char maskDashbrd03[] = "\"outload\":%d,\"ltime\":%ld,\"isclng\":%d,\"uptm\":%lu,\"ctime\":%ld}";
+const char maskDashbrd03[] = "\"outload\":%d,\"ltime\":%ld,\"isclng\":%d,\"uptm\":%lu,\"ctime\":%ld,\"batchd\":\"%s\"}";
 const char maskInfoGraph[] = "{\"%s\":{\"st\":%.2f,\"bt\":%.2f,\"r\":%.2f,\"r3\":%.2f}}";
 
 const char maskGetConfig01[] = "{\"battmplt\":%.2f,\"battmput\":%.2f,\"devtmplt\":%.2f,\"devtmput\":%.2f,\"ntpsrv\":\"%s\",\"ntpsrvfb\":\"%s\",\"ntpsrvsitl\":%d,";
@@ -125,17 +129,18 @@ typedef struct ApiKeysT
     } while (0)
 
 void httpdInit();
+void httpdInitSafeMode();
 // utils
 bool isAuthorized(AsyncWebServerRequest *req);
-void httpdRespond(AsyncWebServerRequest *req, const char *file, const char *mime, bool gzipped = true, AsyncWebServerResponse *res = nullptr);
+void httpdRespond(AsyncWebServerRequest *req, const char *file, const char *mime, bool gzipped = true, AsyncWebServerResponse *res = nullptr, bool cacheable = false);
 void httpdLoop();
 // HTML & assets
 void httpdGetHtmlPage(AsyncWebServerRequest *req);
 void httpdGetHtmlError(AsyncWebServerRequest *req);
 void httpdGetStyleChunk(AsyncWebServerRequest *req);
+void httpdGetOptionalStyleChunk(AsyncWebServerRequest *req);
 void httpdGetScriptChunk(AsyncWebServerRequest *req);
 void httpdGetFavicon(AsyncWebServerRequest *req);
-void httpdGetTtfFonts(AsyncWebServerRequest *req);
 void httpdGetWoffFonts(AsyncWebServerRequest *req);
 void httpdGetLogout(AsyncWebServerRequest *req);
 // API

@@ -180,6 +180,8 @@ bool handleGetBulkRequestPDU(std::deque<ValueCallback *> &callbacks, std::deque<
 
     if (varbindList.size() > nonRepeaters)
     {
+        // Cap maxRepititions to prevent OOM DoS from a single malformed GetBulk packet
+        unsigned int cappedReps = (maxRepititions > 32U) ? 32U : maxRepititions;
         // For each extra varbind, WALK that tree until maxRepititions or endOfMibView
         // __DL("handling repeaters");
         unsigned int repeatingVarBinds = varbindList.size() - nonRepeaters;
@@ -190,7 +192,7 @@ bool handleGetBulkRequestPDU(std::deque<ValueCallback *> &callbacks, std::deque<
             auto oid = varbindList[i + nonRepeaters].oid;
             size_t foundAt = 0;
 
-            for (unsigned int j = 0; j < maxRepititions; j++)
+            for (unsigned int j = 0; j < cappedReps; j++)
             {
 #if DEBUG == 5
                 __DF("searhing next callback for OID: %s\n", oid->string().c_str());

@@ -1,842 +1,808 @@
 import './index.scss';
-// Helpers
-import { secondsToHRts, batteryDiagStatusToString, batteryStatusToString, daysInMonth } from './includes/helpers.js';
-//
-import { tinyUPS, ohSnap, ohSnapX, $restURL } from './common.js';
-// See: https://www.npmjs.com/package/md5
-import md5 from 'crypto-js/md5';
-// Charts
+import {
+    outputStatusToString,
+    secondsToHRts,
+    batteryDiagStatusToString,
+    batteryStatusToString,
+    daysInMonth
+} from './includes/helpers.js';
+import { tinyUPS, ohSnap, $restURL, t, apiRequest, isNonEmptyResponse } from './common.js';
 import tempChart from './includes/chart.temp.js';
 import ramChart from './includes/chart.ram.js';
 import tempTimelineChart from './includes/chart.temptimeline.js';
 import powerStateChart from './includes/chart.powerstate.js';
-import logArea from './includes/log.area.js';
-import { outputStatusToSting } from './includes/helpers.js';
-// Components
+import logArea, { containerScrollBottom } from './includes/log.area.js';
 import Tooltip from './includes/tooltip.js';
 import Dropdown from './includes/dropdown.js';
 import Modal from './includes/modal.js';
 
-$.extend(tinyUPS, {
+// Static callback map replacing unsafe dynamic `new Function(cb)` evaluation
+const FLATNAV_CALLBACKS = {
+    scrollBottom: panel => {
+        const logEl = panel?.querySelector('.logdata');
+        containerScrollBottom(logEl);
+    }
+};
+
+Object.assign(tinyUPS, {
     logsys: null,
     logsnmp: null,
     dashboardData: {},
-    // local variables
     scanResult: null,
     tctChartData: [],
     pwstChartData: [],
-    configData: null,
     refreshLogsIntl: 30000,
     refreshDashIntl: 15000,
     refreshtempChartIntl: 10000,
     resetCountdown: 15000,
     updateCountdown: 10000,
-    // charts
     charts: {},
-    intls: {},
+    _pollTimers: {},
+    _pollActive: true,
+    _logsAutoRefresh: false,
+    // Hidden tabs are lazy-loaded on first open so dashboard boot only issues 3 requests
+    _loadedTabs: { pwmx: false, dtch: false, logsnmp: false },
+
+    isHomeActive: function () {
+        return window.location.hash === '#home' || window.location.hash === '';
+    },
+
     /**
-     * Initializer
+     * Visibility-aware self-scheduling poller: waits for each request to settle
+     * before scheduling the next tick so slow ESP32 responses never pile up.
      */
+    schedulePoller: function (key, intervalMs, fn) {
+        if (this._pollTimers[key]) {
+            clearTimeout(this._pollTimers[key]);
+            this._pollTimers[key] = null;
+        }
+        if (!this._pollActive) return;
+
+        this._pollTimers[key] = setTimeout(async () => {
+            if (!this._pollActive) return;
+            if (!document.hidden && this.isHomeActive()) {
+                try {
+                    await fn();
+                } catch (_) {}
+            }
+            if (this._pollActive && (key !== 'logarf' || this._logsAutoRefresh)) {
+                this.schedulePoller(key, intervalMs, fn);
+            }
+        }, intervalMs);
+    },
+
+    killPollers: function () {
+        this._pollActive = false;
+        this.cancelSurvey();
+        Object.keys(this._pollTimers).forEach(k => {
+            clearTimeout(this._pollTimers[k]);
+            this._pollTimers[k] = null;
+        });
+    },
+
     initPage: function () {
-        // APPLY PAGE CONTENTS
         const self = this;
-        let lhash = window.location.hash;
+
+        // Restore active page section from URL hash
+        const lhash = window.location.hash;
         if (lhash !== '') {
-            // make corresponding objects active
-            $('.sidebar li.item > a').each(function (i) {
-                if ($(this).attr('href') === lhash) {
-                    $(this).addClass('active');
-                } else {
-                    $(this).removeClass('active');
-                }
+            document.querySelectorAll('.sidebar li.item > a').forEach(a => {
+                a.classList.toggle('active', a.getAttribute('href') === lhash);
             });
-            // page contents
-            $('div.pagecontainer').each(function (i) {
-                let pid = $(this).attr('id');
-                if (pid === lhash.slice(1, lhash.length)) {
-                    $(this).removeClass('hidden');
-                    $(this).addClass('grid');
-                } else {
-                    $(this).removeClass('grid');
-                    $(this).addClass('hidden');
-                }
+            document.querySelectorAll('div.pagecontainer').forEach(container => {
+                const match = container.id === lhash.slice(1);
+                container.classList.toggle('hidden', !match);
+                container.classList.toggle('grid', match);
             });
         }
-        // service menu
-        $('.cooler-switch-onoff').on('click', e => {
-            self.toggleCooling();
+
+        // Cooling toggle
+        document.querySelectorAll('.cooler-switch-onoff').forEach(el => {
+            el.addEventListener('click', () => self.toggleCooling());
         });
-        // sidebar
+
         this.initSidebar();
-        // hide menus
-        $('menu').on('mouseleave', function () {
-            $(this).addClass('hidden');
+
+        // Hide menus on mouseleave
+        document.querySelectorAll('menu').forEach(menu => {
+            menu.addEventListener('mouseleave', () => menu.classList.add('hidden'));
         });
-        // tabs
-        $('.tabselector').each(function (i) {
-            let ts = this;
-            $(ts)
-                .find('a.tab')
-                .on('click', function (e) {
+
+        // Configuration tabs
+        document.querySelectorAll('.tabselector').forEach(ts => {
+            const tabs = ts.querySelectorAll('a.tab');
+            const contents = ts.querySelectorAll('.tab-conts');
+            tabs.forEach(tab => {
+                tab.addEventListener('click', e => {
                     e.preventDefault();
-                    let tgt = $(this).attr('href');
-                    // tabs
-                    $(this)
-                        .parent()
-                        .find('a.tab')
-                        .each(function (i) {
-                            $(this).removeClass('active');
-                        });
-                    $(this).addClass('active');
-                    // contents
-                    $(ts)
-                        .find('.tab-conts')
-                        .each(function (i) {
-                            if ($(this).prop('id') === tgt) $(this).removeClass('hidden');
-                            else $(this).addClass('hidden');
-                        });
-                });
-        });
-        // flatnav
-        $('.flatnav').each(function (i) {
-            let o = this;
-            $(o)
-                .find('a')
-                .each(function (i) {
-                    let el = this;
-                    $(el).on('click', function (e) {
-                        e.preventDefault();
-                        let id = $(el).attr('href');
-                        // hide all
-                        $(o)
-                            .find('a')
-                            .each(function (i) {
-                                let id = $(this).attr('href');
-                                $(this).removeClass('active');
-                                $(id).addClass('hidden');
-                            });
-                        // current tab
-                        $(el).addClass('active');
-                        $(id).removeClass('hidden');
-                        // callback if exists
-                        let cb = $(el).attr('data-click-callback');
-                        if (cb != null) {
-                            // let cbf = new Function("o", "e", cb + "($(o)[0], $(e)[0])");
-                            let cbf = new Function(cb);
-                            // ATTN: What to do in case if not a tab container but the whole tab would be needed (arg #1)?
-                            // cbf($(id)[0].firstChild, el);
-                            cbf();
-                        }
+                    const tgt = tab.getAttribute('href');
+                    tab.parentElement?.querySelectorAll('a.tab').forEach(tEl => tEl.classList.remove('active'));
+                    tab.classList.add('active');
+                    contents.forEach(c => {
+                        c.classList.toggle('hidden', c.id !== tgt);
                     });
                 });
+            });
         });
-        // logs
-        this.logsys = new logArea($('#logsys'));
-        this.logsnmp = new logArea($('#logsnmp'));
-        // hashchange
-        $(window).on('hashchange', e => {
-            switch (window.location.hash) {
-                case '':
-                case '#home':
-                    this.getDashData();
-                    this.logsys.reload();
-                    this.logsnmp.reload();
-                    break;
-                case '#conf':
-                    this.getSurvey();
-                    this.getCfg();
-                    break;
-            }
+
+        // Flatnav sub-tabs (charts and logs)
+        document.querySelectorAll('.flatnav').forEach(nav => {
+            const links = nav.querySelectorAll('a');
+            links.forEach(link => {
+                link.addEventListener('click', e => {
+                    e.preventDefault();
+                    const targetSelector = link.getAttribute('href');
+                    links.forEach(other => {
+                        other.classList.remove('active');
+                        const otherPanel = document.querySelector(other.getAttribute('href'));
+                        otherPanel?.classList.add('hidden');
+                    });
+                    link.classList.add('active');
+                    const panel = targetSelector ? document.querySelector(targetSelector) : null;
+                    panel?.classList.remove('hidden');
+
+                    const cbName = link.getAttribute('data-click-callback');
+                    if (cbName && typeof FLATNAV_CALLBACKS[cbName] === 'function') {
+                        FLATNAV_CALLBACKS[cbName](panel);
+                    }
+
+                    // Lazy-load hidden chart/log panels on first tab activation
+                    if (targetSelector === '#pwmx' && !self._loadedTabs.pwmx) {
+                        self._loadedTabs.pwmx = true;
+                        self.pwstChartDataReload();
+                    } else if (targetSelector === '#dtch' && !self._loadedTabs.dtch) {
+                        self._loadedTabs.dtch = true;
+                        self.tctChartDataReload();
+                    } else if (targetSelector === '#logsnmp' && !self._loadedTabs.logsnmp) {
+                        self._loadedTabs.logsnmp = true;
+                        self.logsnmp?.reload(err => self.handleErrorResponse(err));
+                    }
+                });
+            });
         });
-        // stop all intervals
-        const killIntervals = () => {
-            for (let i in this.intls) {
-                clearInterval(this.intls[i]);
-            }
+
+        // Logs
+        this.logsys = new logArea(document.getElementById('logsys'));
+        this.logsnmp = new logArea(document.getElementById('logsnmp'));
+
+        // Initialize charts before staggered boot requests populate them
+        this.initCharts();
+
+        // Staggered boot loader: fetches only immediately visible dashboard data (3 requests)
+        const loadDashboardView = async () => {
+            await self.getDashData();
+            await self.opchChartDataReload();
+            await self.logsys.reload(err => self.handleErrorResponse(err));
         };
-        window.dispatchEvent(new Event('hashchange'));
-        // SSID selector
-        $('select[name=ssid]').on('change', function (e) {
-            const list = $(e.target);
-            const ssidKeyInput = $('input[name="ssidkey"]');
-            const defaultValue = $(e.target).data('default-value');
-            if (list.val() !== defaultValue) {
-                ssidKeyInput.val('');
-                ssidKeyInput.trigger('focus');
+
+        const loadConfigView = async () => {
+            await self.getCfg();
+            await self.getSurvey();
+        };
+
+        window.addEventListener('hashchange', () => {
+            if (window.location.hash === '#conf') {
+                loadConfigView();
             } else {
-                ssidKeyInput.val(ssidKeyInput.data('default-value'));
+                loadDashboardView();
             }
         });
-        // submit config
-        $('input[name=configsys]').on('click', function (e) {
+
+        // Trigger initial route load
+        if (window.location.hash === '#conf') {
+            loadConfigView();
+        } else {
+            loadDashboardView();
+        }
+
+        // SSID selector
+        const ssidSelect = document.querySelector('select[name="ssid"]');
+        ssidSelect?.addEventListener('change', () => {
+            const ssidKeyInput = document.querySelector('input[name="ssidkey"]');
+            if (!ssidKeyInput) return;
+            const defaultVal = ssidSelect.dataset.defaultValue || '';
+            if (ssidSelect.value !== defaultVal) {
+                ssidKeyInput.value = '';
+                ssidKeyInput.focus();
+            } else {
+                ssidKeyInput.value = ssidKeyInput.dataset.defaultValue || '';
+            }
+        });
+
+        // Config forms
+        document.querySelector('input[name="configsys"]')?.addEventListener('click', e => {
             e.preventDefault();
             self.setSysCfg();
         });
-        $('input[name=configsnmp]').on('click', function (e) {
+        document.querySelector('input[name="configsnmp"]')?.addEventListener('click', e => {
             e.preventDefault();
             self.setSNMPCfg();
         });
-        $('input[name=configsec]').on('click', function (e) {
+        document.querySelector('input[name="configsec"]')?.addEventListener('click', e => {
             e.preventDefault();
             self.setSecCfg();
         });
-        $('input[name=firmware]').on('change', function (e) {
-            e.preventDefault();
-            if (this.files[0].name !== this.accept) {
-                ohSnap($.t('index.js.updateWrongFirmware'), self.warn);
-                this.value = '';
-                return false;
-            }
-            killIntervals();
-            self.sendUpdate(this);
-        });
-        $('input[name=filesystem]').on('change', function (e) {
-            e.preventDefault();
-            if (this.files[0].name !== this.accept) {
-                ohSnap($.t('index.js.updateWrongFilesystem'), self.warn);
-                this.value = '';
-                return false;
-            }
-            killIntervals();
-            self.sendUpdate(this);
-        });
-        $('#genserial').on('click', function (e) {
+
+        // OTA Firmware / Filesystem file inputs (guard against cancelled file picker)
+        const bindOtaInput = (name, wrongKey) => {
+            const input = document.querySelector(`input[name="${name}"]`);
+            input?.addEventListener('change', function (e) {
+                e.preventDefault();
+                if (!this.files || this.files.length === 0) return;
+                if (this.files[0].name !== this.accept) {
+                    ohSnap(t(wrongKey), self.warn);
+                    this.value = '';
+                    return;
+                }
+                self.killPollers();
+                self.sendUpdate(this);
+            });
+        };
+        bindOtaInput('firmware', 'index.js.updateWrongFirmware');
+        bindOtaInput('filesystem', 'index.js.updateWrongFilesystem');
+
+        document.getElementById('genserial')?.addEventListener('click', e => {
             e.preventDefault();
             self.doGenerateSerial();
         });
-        // do refresh logs
-        $('#log-aref-tg').on('change', function () {
-            let v = $(this).prop('checked');
-            self.setRefreshLogs(v);
-            window.settings.set('logarf', v);
+
+        // Auto-refresh logs toggle
+        const logToggle = document.getElementById('log-aref-tg');
+        logToggle?.addEventListener('change', () => {
+            const enabled = logToggle.checked;
+            self.setRefreshLogs(enabled);
+            window.settings.set('logarf', enabled);
         });
-        let refreshLogsSettingValue = window.settings.get('logarf', false);
-        if (refreshLogsSettingValue === true) {
-            this.setRefreshLogs(refreshLogsSettingValue);
-            $('#log-aref-tg').attr('checked', true);
-        } else {
-            $('#log-aref-tg').removeAttr('checked');
+        const refreshLogsSettingValue = window.settings.get('logarf', false);
+        if (logToggle) {
+            logToggle.checked = refreshLogsSettingValue === true;
         }
-        // update dashboard every refreshdashintl
-        this.intls['dd'] = setInterval(function () {
-            // do not query if not the dashbrd
-            (window.location.hash === '#home' || window.location.hash === '') && self.getDashData();
-        }, this.refreshDashIntl);
-        // reboot button
-        $('#modal-rbt-alert button.submit').on('click', function (e) {
+        if (refreshLogsSettingValue === true) {
+            this.setRefreshLogs(true);
+        }
+
+        // Start visibility-aware dashboard & live telemetry pollers
+        this.schedulePoller('dd', this.refreshDashIntl, () => self.getDashData());
+        this.schedulePoller('opch', this.refreshtempChartIntl, () => self.opchChartDataReload());
+
+        // Modal confirm buttons
+        document.querySelector('#modal-rbt-alert button.submit')?.addEventListener('click', function () {
             self.doReboot('#cntr831', this);
         });
-        //reset button
-        $('#modal-rst-alert button.submit').on('click', function (e) {
+        document.querySelector('#modal-rst-alert button.submit')?.addEventListener('click', function () {
             self.doReset('#cntr833', this);
         });
-        // init charts
-        this.initCharts();
-        // chart refresh buttons
-        $('#pwst-chart-reload').on('click', function () {
-            self.pwstChartDataReload();
-            ohSnap($.t('js.chartReloaded'), self.info);
+
+        // Manual chart reload buttons
+        document.getElementById('pwst-chart-reload')?.addEventListener('click', async () => {
+            await self.pwstChartDataReload();
+            ohSnap(t('js.chartReloaded'), self.info);
         });
-        $('#trecs-chart-reload').on('click', function () {
-            self.tctChartDataReload();
-            ohSnap($.t('js.chartReloaded'), self.info);
+        document.getElementById('trecs-chart-reload')?.addEventListener('click', async () => {
+            await self.tctChartDataReload();
+            ohSnap(t('js.chartReloaded'), self.info);
         });
-        // components
+
         Tooltip();
         Dropdown();
         Modal();
-        // page loader
+
         setTimeout(() => {
-            $('#loader').addClass('hidden');
-        }, 1000);
-    }, // initPage
-    toggleCooling: function () {
-        $.ajax({
-            url: $restURL.toggleCoolingUrl,
-            dataType: 'json',
-            type: 'POST',
-            success: r => {
-                if (r.isclng === true) {
-                    ohSnap($.t('index.js.coolerIsOn'), this.info);
-                } else if (r.isclng === false) {
-                    ohSnap($.t('index.js.coolerIsOff'), this.info);
-                } else ohSnap($.t('index.js.failedCoolerOnOff'), this.err);
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
+            document.getElementById('loader')?.classList.add('hidden');
+        }, 600);
+    },
+
+    toggleCooling: async function () {
+        try {
+            const r = await apiRequest($restURL.toggleCoolingUrl, { method: 'POST' });
+            if (r?.isclng === true) {
+                ohSnap(t('index.js.coolerIsOn'), this.info);
+            } else if (r?.isclng === false) {
+                ohSnap(t('index.js.coolerIsOff'), this.info);
+            } else {
+                ohSnap(t('index.js.failedCoolerOnOff'), this.err);
             }
-        });
-    }, // toggleCooling
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
     initCharts: function () {
-        // @remind temerature charts
         this.charts['optmp'] = new tempChart('op-chart-tmp');
-        // @remind ram chart
         this.charts['opram'] = new ramChart('op-chart-ram');
-        // rt chart
-        this.intls['opch'] = setInterval(() => {
-            (window.location.hash === '#home' || window.location.hash === '') && this.opchChartDataReload();
-        }, this.refreshtempChartIntl);
-        this.opchChartDataReload();
-        // @remind power state chart
         this.charts['pwrmx'] = new powerStateChart('pwr-chart');
         document.addEventListener('themeChange', e => {
             this.charts['pwrmx'].update(e.detail.theme);
             this.pwstChartRedraw();
         });
-        // @remind trecs chart
         this.charts['trecs'] = new tempTimelineChart('trecs-chart');
-        // filter change
-        $('#dc-period').on('change', () => {
+        document.getElementById('dc-period')?.addEventListener('change', () => {
             this.tctChartRedraw();
         });
-        // update now
-        this.pwstChartDataReload();
-        this.tctChartDataReload();
-    }, // initCharts
-    // @remind poll data for opcharts
-    opchChartDataReload: function () {
-        const self = this;
-        $.ajax({
-            url: $restURL.infoGraphUrl,
-            dataType: 'json',
-            type: 'POST',
-            success: r => {
-                if (r.length != 0) {
-                    let tm = 0;
-                    for (let v in r) {
-                        tm = parseInt(v) * 1000;
-                        self.charts['optmp'].update(
-                            {
-                                x: tm,
-                                y: r[v].st
-                            },
-                            {
-                                x: tm,
-                                y: r[v].bt
-                            }
-                        );
-                        self.charts['opram'].update(
-                            {
-                                x: tm,
-                                y: r[v].r
-                            },
-                            {
-                                x: tm,
-                                y: r[v].r3
-                            }
-                        );
-                    }
-                } else console.log('no data for ops');
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
+    },
+
+    opchChartDataReload: async function () {
+        try {
+            const r = await apiRequest($restURL.infoGraphUrl, { method: 'POST' });
+            if (isNonEmptyResponse(r)) {
+                Object.keys(r).forEach(tsSec => {
+                    const tm = parseInt(tsSec, 10) * 1000;
+                    const entry = r[tsSec];
+                    if (!entry) return;
+                    this.charts['optmp'].update({ x: tm, y: entry.st }, { x: tm, y: entry.bt });
+                    this.charts['opram'].update({ x: tm, y: entry.r }, { x: tm, y: entry.r3 });
+                });
             }
-        });
-    }, // opchChartDataReload
-    // Power status records
-    pwstChartDataReload: function () {
-        $.ajax({
-            url: $restURL.dataChartUrl,
-            dataType: 'text',
-            type: 'POST',
-            success: r => {
-                if (r.length != 0) {
-                    this.pwstChartData = r.split('\n');
-                    this.pwstChartRedraw();
-                } else {
-                    // ohSnap($.t("js.chartHasNoData"), this.info);
-                    console.log('no data for pwst');
-                }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
+    pwstChartDataReload: async function () {
+        try {
+            const r = await apiRequest($restURL.dataChartUrl, { method: 'POST', responseType: 'text' });
+            if (r && r.length > 0) {
+                this.pwstChartData = r.split('\n');
+                this.pwstChartRedraw();
             }
-        });
-    }, // pwstChartDataReload
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
     pwstChartRedraw: function () {
-        if (this.pwstChartData.length != 0) {
-            this.charts['pwrmx'].reset();
-            let p = [],
-                prg = [];
-            let dateStart = 0;
-            let dataset = [];
-            let dayEvent = [];
-            let currentYear = new Date().getFullYear();
-            // prepare dataset it must be filled in with empty results for each of 31 days per month
-            for (let m = 0; m < 12; m++) {
-                let month = [];
-                let daysTotal = daysInMonth(currentYear, m);
-                for (let d = 0; d < 31; d++) {
-                    if (d < daysTotal) {
-                        let dt = new Date(currentYear, m, d + 1);
-                        month.push({
-                            x: d,
-                            y: 0,
-                            t: dt.toLocaleString([], {
-                                month: 'long',
-                                day: 'numeric'
-                            }),
-                            e: []
-                        });
-                    }
-                }
-                dataset.push(month);
+        if (!Array.isArray(this.pwstChartData) || this.pwstChartData.length === 0) return;
+
+        this.charts['pwrmx'].reset();
+        const currentYear = new Date().getFullYear();
+        const dataset = [];
+
+        for (let m = 0; m < 12; m++) {
+            const month = [];
+            const daysTotal = daysInMonth(currentYear, m);
+            for (let d = 0; d < daysTotal; d++) {
+                const dt = new Date(currentYear, m, d + 1);
+                month.push({
+                    x: d,
+                    y: 0,
+                    t: dt.toLocaleString([], { month: 'long', day: 'numeric' }),
+                    e: []
+                });
             }
-            // adding data to the day of the year
-            const addDatasetEvent = (ts, eventData) => {
-                let dt = new Date(ts);
-                let month = dt.getMonth(); // 0 - 11
-                let day = dt.getDate() - 1; // 1 - 31 (-1)
+            dataset.push(month);
+        }
+
+        const addDatasetEvent = (ts, eventData) => {
+            if (!ts || ts <= 0) return;
+            const dt = new Date(ts);
+            // Ignore entries from previous years or unsynced 1970 timestamps (prevents Feb 29 crash)
+            if (dt.getFullYear() !== currentYear) return;
+            const month = dt.getMonth();
+            const day = dt.getDate() - 1;
+            if (dataset[month]?.[day]) {
                 dataset[month][day].y++;
                 dataset[month][day].e.push(eventData);
-            };
-            $.each(this.pwstChartData, (ind, ln) => {
-                // skip last empty row
-                if (ln.length != 0) {
-                    p = ln.split(';');
-                    // timestamp
-                    p[0] = parseInt(p[0]) * 1000;
-                    // event ID: 3 - on battery, 2 - on-line
-                    p[1] = parseInt(p[1]);
-                    // 0 - power status change, 1 - battery status change
-                    p[2] = parseInt(p[2]);
-                    //
-                    if (p[2] === 0) {
-                        // power status events
-                        if (dateStart !== 0) {
-                            // which occurred during power status changes
-                            prg.push([p[0], p[1]]);
-                        }
-                        if (p[1] === 3) {
-                            dateStart = p[0];
-                        } else if (p[1] === 2 && dateStart !== 0) {
-                            dayEvent.push({
-                                x: dateStart,
-                                d: (p[0] - dateStart) / 1000, // in seconds
-                                prg: prg
-                            });
-                            addDatasetEvent(dateStart, dayEvent);
-                            dateStart = 0;
-                            prg = [];
-                            dayEvent = [];
-                        }
-                    } else if (p[2] === 1 && dateStart !== 0) {
-                        // battery events
-                        dayEvent.push({
-                            x: p[0],
-                            e: batteryStatusToString(p[1], false)
-                        });
-                    }
-                }
-            });
-            // updating the chart
-            this.charts['pwrmx'].dataset(dataset);
-        }
-    }, // pwstChartRedraw
-    // Temperature records
-    tctChartDataReload: function () {
-        $.ajax({
-            url: $restURL.tempChartUrl,
-            dataType: 'text',
-            type: 'POST',
-            success: r => {
-                if (r.length != 0) {
-                    this.tctChartData = r.split('\n');
-                    this.tctChartRedraw();
-                } else {
-                    // ohSnap($.t("js.chartHasNoData"), this.warn);
-                    console.log('no temperature log records yet');
-                }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
             }
-        });
-    },
-    tctChartRedraw: function () {
-        if (this.tctChartData.length != 0) {
-            this.charts['trecs'].reset();
-            // start with a period
-            let sd = $('#dc-period').children('option').filter(':selected').val();
-            // TODO: select parameter
-            let p = [];
-            let dt = 0,
-                ts = new Date(),
-                te = new Date();
-            ts.setHours(0, 0, 0, 0);
-            te.setHours(23, 59, 59, 59);
-            // period
-            switch (sd) {
-                default:
-                case '0': // today
-                    ts = ts.getTime();
-                    te = te.getTime();
-                    break;
-                case '1': // yesterday
-                    ts = ts.getTime() - 86400000;
-                    te = te.getTime() - 86400000;
-                    break;
-                case '2': // last 7 days
-                    ts = ts.getTime() - 86400000 * 6;
-                    te = te.getTime();
-                    break;
-                case '3': // last month (30 days)
-                    ts = ts.getTime() - 86400000 * 29;
-                    te = te.getTime();
-                    break;
-                case '4': // all time
-                    ts = te = 0;
-                    break;
-            }
-            // display data
-            let datasetsSt = [];
-            let datasetsBt = [];
-            $.each(this.tctChartData, (ind, ln) => {
-                // skip last empty row
-                if (ln.length != 0) {
-                    p = ln.split(';');
-                    dt = parseInt(p[0]) * 1000;
-                    if ((ts == 0 && te == 0) || (ts <= dt && dt <= te)) {
-                        datasetsSt.push({
-                            x: dt,
-                            y: parseInt(p[1])
-                        });
-                        datasetsBt.push({
-                            x: dt,
-                            y: parseInt(p[2])
-                        });
-                        // i++;
-                    }
-                }
-            });
-            this.charts['trecs'].dataset(datasetsSt, datasetsBt);
-        }
-    }, // tctChartRedraw
-    setRefreshLogs: function (s) {
-        const self = this;
-        if (s) {
-            this.intls['logarf'] = setInterval(function () {
-                // do not query if not the dashbrd
-                if (window.location.hash === '#home' || window.location.hash === '') {
-                    self.logsys.reload();
-                    self.logsnmp.reload();
-                }
-            }, self.refreshLogsIntl);
-        } else {
-            clearInterval(this.intls.logarf);
-        }
-    },
-    initSidebar: function () {
-        $('.sidebar li.item > a').on('click', event => {
-            event.preventDefault();
-            let tab = $(event.currentTarget).attr('href');
-            if (tab !== '#home' && tab !== '#conf') tab = '#home';
-            $('div.pagecontainer').each(function (i) {
-                $(this).removeClass('grid');
-                $(this).addClass('hidden');
-            });
-            $(tab).removeClass('hidden');
-            $(tab).addClass('grid');
-            // main menu
-            $('.sidebar li.item > a').each(function (i) {
-                $(this).removeClass('active');
-            });
-            $(event.currentTarget).addClass('active');
-            // set location.hash
-            window.location.hash = tab;
-        });
-        // activate menu item by location hash
-        $('.sidebar li.item > a').each(function (i) {
-            if (window.location.hash === $(this).attr('href')) {
-                $(this).addClass('active');
-            }
-        });
-    }, // initSidebar
-    doReset: function (countdownEl, controlEl) {
-        $(controlEl).attr('disabled', 'disabled');
-        $(controlEl).addClass('disabled');
-        $.ajax({
-            url: $restURL.resetUrl,
-            dataType: 'json',
-            type: 'POST',
-            success: r => {
-                if (r.length == 0 || r.done !== true || r.err !== undefined) {
-                    ohSnap(
-                        $.t('index.js.errErasingConfigErr') + (r.err !== undefined ? ' (' + r.err + ')' : ''),
-                        this.err
-                    );
-                } else {
-                    ohSnap($.t('index.js.infoErasingConfig'), this.info);
-                    this.showCountdownAt(countdownEl, this.resetCountdown, () => {
-                        window.location.reload();
-                    });
-                }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
-            }
-        });
-    }, // doReset
-    doGenerateSerial: function (controlEl) {
-        $.ajax({
-            url: $restURL.genSerial,
-            dataType: 'json',
-            type: 'POST',
-            success: r => {
-                if (r.length == 0 || r.serial === undefined || r.err !== undefined) {
-                    ohSnap(
-                        $.t('index.js.errWhileGenerateSerial') + (r.err !== undefined ? ' (' + r.err + ')' : ''),
-                        this.err
-                    );
-                } else {
-                    let serialContainer = $('div.device-serial > div:first-child');
-                    serialContainer.html(r.serial);
-                }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
-            }
-        });
-    }, // doGenerateSerial
-    /**
-     * Parse dashboard data
-     */
-    parseDashboardData: function () {
-        let sc = $('.syscard');
-        let bt = $('.battcard');
-        let nw = $('.netwcard');
-        let battstate = batteryStatusToString(this.dashboardData.battst);
-        let uptime = secondsToHRts(this.dashboardData.uptm);
-        let lchd = new Date(this.dashboardData.batchd);
-        let outputstatus = outputStatusToSting(this.dashboardData.outst);
-        let battdiast = batteryDiagStatusToString(this.dashboardData.battdiast);
-        let battlifetime = secondsToHRts(this.dashboardData.ltime);
-        let currentDTime = new Date(this.dashboardData.ctime * 1000);
-        // card: system
-        sc.find('.outload').html(this.dashboardData.outload + '%');
-        sc.find('.systmp').html(this.dashboardData.systmp + '&#176;C');
-        sc.find('.ram').html(this.dashboardData.ram + ' / ' + this.dashboardData.ram3);
-        sc.find('.uptm').html(uptime);
-        sc.find('.battst').html(battstate);
-        sc.find('.outst').html(outputstatus);
-        // adding text decoration
-        if (this.dashboardData.outst != 2) sc.find('.outst').addClass('animate-pulse animate-delay-700');
-        else sc.find('.outst').removeClass('animate-pulse animate-delay-700');
-        // card: battery
-        bt.find('.battcap').html(this.dashboardData.battcap + '%');
-        bt.find('.batchd').html(lchd.toLocaleDateString());
-        if (this.dashboardData.isclng) {
-            $('#fan748').attr('class', 'fill-[#EAE1FF] animate-spin animate-duration-2000 mr-2');
-        } else {
-            $('#fan748').attr('class', 'hidden');
-        }
-        bt.find('.battmp').html(this.dashboardData.battmp + '&#176;C');
-        bt.find('.involt').html(this.dashboardData.involt + 'V / ' + this.dashboardData.infreq + 'Hz');
-        bt.find('.outvolt').html(this.dashboardData.outvolt + 'V / ' + this.dashboardData.outfreq + 'Hz');
-        bt.find('.battdiast').html(battdiast);
-        bt.find('.ltime').html(battlifetime);
-        // CARD: NETWORK
-        nw.find('.ip').html(this.dashboardData.ip);
-        nw.find('.ap').html(this.dashboardData.ap);
-        nw.find('.sm').html(this.dashboardData.sm);
-        nw.find('.gw').html(this.dashboardData.gw);
-        nw.find('.mac').html(this.dashboardData.mac);
-        nw.find('.ctime').html(
-            currentDTime.toLocaleString([], {
-                year: 'numeric',
-                month: 'numeric',
-                day: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit'
-            })
-        );
-    }, // parseDashboardData
-    getDashData: function () {
-        $.ajax({
-            url: $restURL.getDashDataUrl,
-            dataType: 'json',
-            type: 'POST',
-            success: r => {
-                if (r.err !== undefined || r.length == 0) {
-                    ohSnap(
-                        $.t('index.js.errNoDataDashbrd') + (r.err !== undefined ? ' (' + r.err + ')' : ''),
-                        this.err
-                    );
-                } else {
-                    this.dashboardData = r;
-                    this.parseDashboardData();
-                }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
-            }
-        });
-    }, // getDashData
-    // @remind getCfg
-    getCfg: function () {
-        $.ajax({
-            url: $restURL.getCfgUrl,
-            dataType: 'json',
-            type: 'POST',
-            success: r => {
-                if (r.length == 0 || r.err !== undefined) {
-                    ohSnap($.t('index.js.errNoConfigData') + (r.err !== undefined ? ' (' + r.err + ')' : ''), this.err);
-                } else {
-                    $('input[name="battmplt"]').val(r.battmplt);
-                    $('input[name="battmput"]').val(r.battmput);
-                    $('input[name="devtmplt"]').val(r.devtmplt);
-                    $('input[name="devtmput"]').val(r.devtmput);
-                    $('input[name="ntpsrv"]').val(r.ntpsrv);
-                    $('input[name="ntpsrvfb"]').val(r.ntpsrvfb);
-                    $('input[name="ntpsrvsitl"]').val(r.ntpsrvsitl);
-                    // TIMEZONEs
-                    let list = $('select[name=ntptmoff]');
-                    list.find('option').each(function (i) {
-                        if (parseInt($(this)[0].value) === r.ntptmoff) {
-                            list[0].selectedIndex = $(this)[0].index;
-                        }
-                    });
-                    // SSIDs (this selector has event listener, see page init)
-                    list = $('select[name="ssid"]');
-                    list.data('default-value', r.ssid);
-                    const opt = list.find('option[value="' + r.ssid + '"]');
-                    if (opt.length == 0) {
-                        // the default AP has not been found so add it
-                        let node = document.createElement('option');
-                        node.value = r.ssid;
-                        node.innerHTML = r.ssid;
-                        list.append(node);
-                    }
-                    // in either case select the option from settings
-                    list.val(r.ssid);
-                    // WiFi passkey
-                    let ssidKeyInput = $('input[name="ssidkey"]');
-                    ssidKeyInput.val(r.ssidkey);
-                    ssidKeyInput.data('default-value', r.ssidkey);
-                    $('input[name="apkey"]').val(r.apkey);
-                    $('input[name="configsys"]').removeAttr('disabled');
-                    // SNMP
-                    $('input[name="snmpport"]').val(r.snmpport);
-                    $('input[name="snmptrapport"]').val(r.snmptraport);
-                    $('input[name="snmploctn"]').val(r.snmploctn);
-                    $('input[name="snmpcontct"]').val(r.snmpcontct);
-                    $('input[name="snmpbatrpldt"]').val(r.snmpbatrpldt);
-                    $('input[name="configsnmp"]').removeAttr('disabled');
-                    $('div.device-serial > div:first-child').html(
-                        r.snum !== '' ? r.snum : $.t('index.js.pressGenSerial')
-                    );
-                    // SECURITY
-                    $('input[name="authtmout"]').val(r.authtmout);
-                    $('input[name="snmpgckey"]').val(r.snmpgckey);
-                    $('input[name="snmpsckey"]').val(r.snmpsckey);
-                    $('input[name="adlogin"]').val(r.adlogin);
-                    $('input[name="adpass"]').val(r.adpass);
-                    $('input[name="configsec"]').removeAttr('disabled');
-                }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
-            }
-        });
-    },
-    setSysCfg: function () {
-        let form = $('form[name=confsys]');
-        let formdata = form.serializeArray();
-        $.ajax({
-            url: $restURL.sysSetCfgUrl,
-            dataType: 'json',
-            type: 'POST',
-            data: formdata,
-            success: r => {
-                if (r.length == 0 || r.err !== undefined) {
-                    ohSnap($.t('js.errEmptyResponse') + (r.err !== undefined ? ' (' + r.err + ')' : ''), this.err);
-                } else {
-                    // success
-                    ohSnap($.t('index.js.doneConfigUpdated'), this.info);
-                }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
-            }
-        });
-    },
-    setSNMPCfg: function () {
-        const form = $('form[name=confsnmp]');
-        const formdata = form.serializeArray();
-        $.ajax({
-            url: $restURL.snmpSetCfgUrl,
-            dataType: 'json',
-            type: 'POST',
-            data: formdata,
-            success: r => {
-                if (r.length == 0 || r.err !== undefined) {
-                    ohSnap($.t('js.errEmptyResponse') + (r.err !== undefined ? ' (' + r.err + ')' : ''), this.err);
-                } else {
-                    // success
-                    ohSnap($.t('index.js.doneConfigUpdated'), this.info);
-                }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
-            }
-        });
-    },
-    setSecCfg: function () {
-        let form = $('form[name=confsec]');
-        let formdata = form.serializeArray();
-        $.ajax({
-            url: $restURL.secSetCfgUrl,
-            dataType: 'json',
-            type: 'POST',
-            data: formdata,
-            success: r => {
-                if (r.length == 0 || r.err !== undefined) {
-                    ohSnap($.t('js.errEmptyResponse') + (r.err !== undefined ? ' (' + r.err + ')' : ''), this.err);
-                }
-                // TODO
-                else ohSnap($.t('index.js.doneConfigUpdated'), this.info);
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o);
-            }
-        });
-    }, // setSecCfg
-    sendUpdate: function (el) {
-        const self = this;
-        const formData = new FormData();
-        document.getElementById('modal-loader').classList.add('show');
-        formData.append(el.name, el.files[0]);
-        const hash = md5(el.result).toString();
+        };
 
-        $.ajax({
-            url: $restURL.updateUrl,
-            contentType: false,
-            processData: false,
-            type: 'POST',
-            cache: false,
-            data: formData,
-            dataType: 'json',
-            headers: {
-                'X-MD5': hash
-            },
-            success: r => {
-                ohSnap($.t('js.updateSuccessful'), self.info);
-                self.showCountdownAt('#cntr835', self.updateCountdown, () => {
-                    window.location.reload();
-                })
-            },
-            error: (o, ts, e) => {
-                ohSnap('Update error', self.warn);
-                document.getElementById('modal-loader').classList.remove('show');
-            },
-            complete: () => {
-                el.value = '';
+        let dateStart = 0;
+        let prg = [];
+        let dayEvent = [];
+
+        for (let i = 0; i < this.pwstChartData.length; i++) {
+            const ln = this.pwstChartData[i].trim();
+            if (!ln) continue;
+            const parts = ln.split(';');
+            const ts = parseInt(parts[0], 10) * 1000;
+            const evCode = parseInt(parts[1], 10);
+            const evType = parseInt(parts[2], 10);
+            if (!ts || ts <= 0 || Number.isNaN(evCode) || Number.isNaN(evType)) continue;
+
+            if (evType === 0) {
+                if (dateStart !== 0) {
+                    prg.push([ts, evCode]);
+                }
+                if (evCode === 3) {
+                    dateStart = ts;
+                } else if (evCode === 2 && dateStart !== 0) {
+                    dayEvent.push({
+                        x: dateStart,
+                        d: (ts - dateStart) / 1000,
+                        prg: prg
+                    });
+                    addDatasetEvent(dateStart, dayEvent);
+                    dateStart = 0;
+                    prg = [];
+                    dayEvent = [];
+                }
+            } else if (evType === 1 && dateStart !== 0) {
+                dayEvent.push({
+                    x: ts,
+                    e: batteryStatusToString(evCode, false)
+                });
+            }
+        }
+
+        this.charts['pwrmx'].dataset(dataset);
+    },
+
+    tctChartDataReload: async function () {
+        try {
+            const r = await apiRequest($restURL.tempChartUrl, { method: 'POST', responseType: 'text' });
+            if (r && r.length > 0) {
+                this.tctChartData = r.split('\n');
+                this.tctChartRedraw();
+            }
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
+    tctChartRedraw: function () {
+        if (!Array.isArray(this.tctChartData) || this.tctChartData.length === 0) return;
+
+        this.charts['trecs'].reset();
+        const sd = document.getElementById('dc-period')?.value || '0';
+        const tsStart = new Date();
+        const tsEnd = new Date();
+        tsStart.setHours(0, 0, 0, 0);
+        tsEnd.setHours(23, 59, 59, 999);
+
+        let ts = 0;
+        let te = 0;
+        switch (sd) {
+            default:
+            case '0':
+                ts = tsStart.getTime();
+                te = tsEnd.getTime();
+                break;
+            case '1':
+                ts = tsStart.getTime() - 86400000;
+                te = tsEnd.getTime() - 86400000;
+                break;
+            case '2':
+                ts = tsStart.getTime() - 86400000 * 6;
+                te = tsEnd.getTime();
+                break;
+            case '3':
+                ts = tsStart.getTime() - 86400000 * 29;
+                te = tsEnd.getTime();
+                break;
+            case '4':
+                ts = 0;
+                te = 0;
+                break;
+        }
+
+        const datasetsSt = [];
+        const datasetsBt = [];
+        for (let i = 0; i < this.tctChartData.length; i++) {
+            const ln = this.tctChartData[i].trim();
+            if (!ln) continue;
+            const p = ln.split(';');
+            const dt = parseInt(p[0], 10) * 1000;
+            if (!dt || dt <= 0) continue;
+            if ((ts === 0 && te === 0) || (ts <= dt && dt <= te)) {
+                datasetsSt.push({ x: dt, y: parseFloat(p[1]) });
+                datasetsBt.push({ x: dt, y: parseFloat(p[2]) });
+            }
+        }
+        this.charts['trecs'].dataset(datasetsSt, datasetsBt);
+    },
+
+    setRefreshLogs: function (enabled) {
+        this._logsAutoRefresh = Boolean(enabled);
+        if (this._logsAutoRefresh) {
+            this.schedulePoller('logarf', this.refreshLogsIntl, async () => {
+                await this.logsys.reload(err => this.handleErrorResponse(err));
+                if (this._loadedTabs.logsnmp) {
+                    await this.logsnmp.reload(err => this.handleErrorResponse(err));
+                }
+            });
+        } else if (this._pollTimers['logarf']) {
+            clearTimeout(this._pollTimers['logarf']);
+            this._pollTimers['logarf'] = null;
+        }
+    },
+
+    initSidebar: function () {
+        const navLinks = document.querySelectorAll('.sidebar li.item > a');
+        navLinks.forEach(link => {
+            link.addEventListener('click', event => {
+                event.preventDefault();
+                let tab = link.getAttribute('href');
+                if (tab !== '#home' && tab !== '#conf') tab = '#home';
+
+                document.querySelectorAll('div.pagecontainer').forEach(container => {
+                    container.classList.remove('grid');
+                    container.classList.add('hidden');
+                });
+                const activePanel = document.querySelector(tab);
+                activePanel?.classList.remove('hidden');
+                activePanel?.classList.add('grid');
+
+                navLinks.forEach(a => a.classList.remove('active'));
+                link.classList.add('active');
+                window.location.hash = tab;
+            });
+
+            if (window.location.hash === link.getAttribute('href')) {
+                link.classList.add('active');
             }
         });
-    } // sendUpdate
+    },
+
+    doReset: async function (countdownEl, controlEl) {
+        if (controlEl) {
+            controlEl.setAttribute('disabled', 'disabled');
+            controlEl.classList.add('disabled');
+        }
+        try {
+            const r = await apiRequest($restURL.resetUrl, { method: 'POST' });
+            if (!isNonEmptyResponse(r) || r.done !== true || r.err !== undefined) {
+                ohSnap(
+                    t('index.js.errErasingConfigErr') + (r?.err !== undefined ? ` (${r.err})` : ''),
+                    this.err
+                );
+            } else {
+                ohSnap(t('index.js.infoErasingConfig'), this.info);
+                this.showCountdownAt(countdownEl, this.resetCountdown, () => {
+                    window.location.reload();
+                });
+            }
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
+    doGenerateSerial: async function () {
+        try {
+            const r = await apiRequest($restURL.genSerial, { method: 'POST' });
+            if (!isNonEmptyResponse(r) || r.serial === undefined || r.err !== undefined) {
+                ohSnap(
+                    t('index.js.errWhileGenerateSerial') + (r?.err !== undefined ? ` (${r.err})` : ''),
+                    this.err
+                );
+            } else {
+                const serialContainer = document.querySelector('div.device-serial > div:first-child');
+                if (serialContainer) {
+                    serialContainer.textContent = r.serial;
+                }
+            }
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
+    parseDashboardData: function () {
+        const sc = document.querySelector('.syscard');
+        const bt = document.querySelector('.battcard');
+        const nw = document.querySelector('.netwcard');
+        const d = this.dashboardData;
+
+        const setText = (root, sel, val) => {
+            const el = root?.querySelector(sel);
+            if (el) el.textContent = String(val ?? '');
+        };
+
+        const battstate = batteryStatusToString(d.battst);
+        const uptime = secondsToHRts(d.uptm);
+        const outputstatus = outputStatusToString(d.outst);
+        const battdiast = batteryDiagStatusToString(d.battdiast);
+        const battlifetime = secondsToHRts(d.ltime);
+        const currentDTime = d.ctime ? new Date(d.ctime * 1000) : null;
+        const lchd = d.batchd ? new Date(d.batchd) : null;
+
+        // System card
+        setText(sc, '.outload', `${d.outload}%`);
+        setText(sc, '.systmp', `${d.systmp}°C`);
+        setText(sc, '.ram', `${d.ram} / ${d.ram3}`);
+        setText(sc, '.uptm', uptime);
+        setText(sc, '.battst', battstate);
+        setText(sc, '.outst', outputstatus);
+
+        const outstEl = sc?.querySelector('.outst');
+        if (outstEl) {
+            outstEl.classList.toggle('animate-pulse', d.outst !== 2);
+            outstEl.classList.toggle('animate-delay-700', d.outst !== 2);
+        }
+
+        // Battery card
+        setText(bt, '.battcap', `${d.battcap}%`);
+        setText(bt, '.batchd', lchd && !Number.isNaN(lchd.getTime()) ? lchd.toLocaleDateString() : '—');
+        const fanEl = document.getElementById('fan748');
+        if (fanEl) {
+            fanEl.setAttribute(
+                'class',
+                d.isclng ? 'fill-[#EAE1FF] animate-spin animate-duration-2000 mr-2' : 'hidden'
+            );
+        }
+        setText(bt, '.battmp', `${d.battmp}°C`);
+        setText(bt, '.involt', `${d.involt}V / ${d.infreq}Hz`);
+        setText(bt, '.outvolt', `${d.outvolt}V / ${d.outfreq}Hz`);
+        setText(bt, '.battdiast', battdiast);
+        setText(bt, '.ltime', battlifetime);
+
+        // Network card
+        setText(nw, '.ip', d.ip);
+        setText(nw, '.ap', d.ap);
+        setText(nw, '.sm', d.sm);
+        setText(nw, '.gw', d.gw);
+        setText(nw, '.mac', d.mac);
+        setText(
+            nw,
+            '.ctime',
+            currentDTime && d.ctime > 0
+                ? currentDTime.toLocaleString([], {
+                      year: 'numeric',
+                      month: 'numeric',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit'
+                  })
+                : '—'
+        );
+    },
+
+    getDashData: async function () {
+        try {
+            const r = await apiRequest($restURL.getDashDataUrl, { method: 'POST' });
+            if (!isNonEmptyResponse(r) || r.err !== undefined) {
+                ohSnap(
+                    t('index.js.errNoDataDashbrd') + (r?.err !== undefined ? ` (${r.err})` : ''),
+                    this.err
+                );
+            } else {
+                this.dashboardData = r;
+                this.parseDashboardData();
+            }
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
+    getCfg: async function () {
+        try {
+            const r = await apiRequest($restURL.getCfgUrl, { method: 'POST' });
+            if (!isNonEmptyResponse(r) || r.err !== undefined) {
+                ohSnap(
+                    t('index.js.errNoConfigData') + (r?.err !== undefined ? ` (${r.err})` : ''),
+                    this.err
+                );
+                return;
+            }
+
+            const setVal = (name, val) => {
+                const el = document.querySelector(`[name="${name}"]`);
+                if (el) el.value = val ?? '';
+            };
+            const enableSubmit = name => {
+                document.querySelector(`input[name="${name}"]`)?.removeAttribute('disabled');
+            };
+
+            setVal('battmplt', r.battmplt);
+            setVal('battmput', r.battmput);
+            setVal('devtmplt', r.devtmplt);
+            setVal('devtmput', r.devtmput);
+            setVal('ntpsrv', r.ntpsrv);
+            setVal('ntpsrvfb', r.ntpsrvfb);
+            setVal('ntpsrvsitl', r.ntpsrvsitl);
+
+            // Timezone selector
+            const tzSelect = document.querySelector('select[name="ntptmoff"]');
+            if (tzSelect) {
+                for (let i = 0; i < tzSelect.options.length; i++) {
+                    if (parseInt(tzSelect.options[i].value, 10) === r.ntptmoff) {
+                        tzSelect.selectedIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            // SSID selector (safe programmatic match instead of attribute selector interpolation)
+            const ssidSelect = document.querySelector('select[name="ssid"]');
+            if (ssidSelect) {
+                ssidSelect.dataset.defaultValue = r.ssid || '';
+                const hasExisting = Array.from(ssidSelect.options).some(opt => opt.value === r.ssid);
+                if (!hasExisting && r.ssid) {
+                    const node = document.createElement('option');
+                    node.value = r.ssid;
+                    node.textContent = r.ssid;
+                    ssidSelect.appendChild(node);
+                }
+                ssidSelect.value = r.ssid || '';
+            }
+
+            const ssidKeyInput = document.querySelector('input[name="ssidkey"]');
+            if (ssidKeyInput) {
+                ssidKeyInput.value = r.ssidkey || '';
+                ssidKeyInput.dataset.defaultValue = r.ssidkey || '';
+            }
+            setVal('apkey', r.apkey);
+            enableSubmit('configsys');
+
+            // SNMP
+            setVal('snmpport', r.snmpport);
+            setVal('snmptraport', r.snmptraport);
+            setVal('snmploctn', r.snmploctn);
+            setVal('snmpcontct', r.snmpcontct);
+            setVal('snmpbatrpldt', r.snmpbatrpldt);
+            enableSubmit('configsnmp');
+
+            const serialContainer = document.querySelector('div.device-serial > div:first-child');
+            if (serialContainer) {
+                serialContainer.textContent = r.snum !== '' ? r.snum : t('index.js.pressGenSerial');
+            }
+
+            // Security
+            setVal('authtmout', r.authtmout);
+            setVal('snmpgckey', r.snmpgckey);
+            setVal('snmpsckey', r.snmpsckey);
+            setVal('adlogin', r.adlogin);
+            setVal('adpass', r.adpass);
+            enableSubmit('configsec');
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
+    submitConfigForm: async function (formName, url) {
+        const form = document.querySelector(`form[name="${formName}"]`);
+        if (!form) return;
+        try {
+            const r = await apiRequest(url, { method: 'POST', body: form });
+            if (!isNonEmptyResponse(r) || r.err !== undefined) {
+                ohSnap(
+                    t('js.errEmptyResponse') + (r?.err !== undefined ? ` (${r.err})` : ''),
+                    this.err
+                );
+            } else {
+                ohSnap(t('index.js.doneConfigUpdated'), this.info);
+            }
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    },
+
+    setSysCfg: function () {
+        return this.submitConfigForm('confsys', $restURL.sysSetCfgUrl);
+    },
+
+    setSNMPCfg: function () {
+        return this.submitConfigForm('confsnmp', $restURL.snmpSetCfgUrl);
+    },
+
+    setSecCfg: function () {
+        return this.submitConfigForm('confsec', $restURL.secSetCfgUrl);
+    },
+
+    sendUpdate: async function (el) {
+        if (!el?.files?.[0]) return;
+        const loader = document.getElementById('modal-loader');
+        loader?.classList.add('show');
+
+        const formData = new FormData();
+        formData.append(el.name, el.files[0]);
+
+        try {
+            await apiRequest($restURL.updateUrl, {
+                method: 'POST',
+                body: formData,
+                timeout: 120000
+            });
+            ohSnap(t('js.updateSuccessful'), this.info);
+            this.showCountdownAt('#cntr835', this.updateCountdown, () => {
+                window.location.reload();
+            });
+        } catch (_) {
+            ohSnap('Update error', this.warn);
+            loader?.classList.remove('show');
+        } finally {
+            el.value = '';
+        }
+    }
 });
 
-//
-$(function () {
+document.addEventListener('DOMContentLoaded', () => {
     tinyUPS.init();
 });

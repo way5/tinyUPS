@@ -1,215 +1,121 @@
+import { t } from './i18n';
+
+const OUTPUT_STATUS_KEYS = {
+    1: 'js.outstUnknown',
+    2: 'js.outstOnLine',
+    3: 'js.outstOnBattery',
+    4: 'js.outstOnSmartBoost',
+    5: 'js.outstTimedSleeping',
+    6: 'js.outstSoftwareBypass',
+    7: 'js.outstOff',
+    8: 'js.outstRebooting',
+    9: 'js.outstSwitchedBypass',
+    10: 'js.outstHardwareFailureBypass',
+    11: 'js.outstSleepingUntilPowerReturn',
+    12: 'js.outstOnSmartTrim',
+    13: 'js.outstEcoMode',
+    14: 'js.outstHotStandby',
+    15: 'js.outstOnBatteryTest'
+};
+
 /**
- *
- * @param {*} s
- * @returns {*}
+ * Translate numeric SNMP output status code into localized text
  */
-const outputStatusToSting = (s) => {
-    let st = $.t("js.outstUnknown");
+const outputStatusToString = s => t(OUTPUT_STATUS_KEYS[s] || 'js.outstUnknown');
+const outputStatusToSting = outputStatusToString;
+
+/**
+ * Format duration in seconds into a human-readable localized string
+ */
+const secondsToHRts = seconds => {
+    let rem = Math.max(0, Math.floor(Number(seconds) || 0));
+    if (rem === 0) {
+        return `0 ${t('js.sec')}`;
+    }
+
+    const parts = [];
+    const units = [
+        [31556952, 'js.year', true],
+        [86400, 'js.day', true],
+        [3600, 'js.hr', true],
+        [60, 'js.min', false]
+    ];
+
+    for (let i = 0; i < units.length; i++) {
+        const [divisor, key, plural] = units[i];
+        if (rem >= divisor) {
+            const val = Math.floor(rem / divisor);
+            rem %= divisor;
+            parts.push(`${val} ${t(key, plural ? { count: val } : undefined)}`);
+        }
+    }
+    if (rem > 0) {
+        parts.push(`${rem} ${t('js.sec')}`);
+    }
+    return parts.join(' ');
+};
+
+/**
+ * Translate diagnostic battery status code
+ */
+const batteryDiagStatusToString = s => {
     switch (s) {
+        case 4:
+            return t('js.battStFault');
+        case 7:
+            return t('js.battStCapacityLow');
+        case 3:
         default:
-        case 1:
-            break;
+            return t('js.battStNormal');
+    }
+};
+
+/**
+ * Returns localized battery status name and optionally updates dashboard alert indicator classes
+ */
+const batteryStatusToString = (code, alterIndicators = true) => {
+    const wrapper = alterIndicators ? document.querySelector('.indicators-wrapper') : null;
+    const firstNav = alterIndicators ? document.querySelector('.sidebar li:first-child') : null;
+
+    if (wrapper) {
+        wrapper.classList.remove('battery-low-alert', 'battery-faulty-alert', 'battery-unknown', 'battery-normal');
+    }
+    if (firstNav) {
+        firstNav.classList.remove('battery-low-nav-alert', 'battery-faulty-nav-alert');
+    }
+
+    switch (code) {
         case 2:
-            st = $.t("js.outstOnLine");
-            break;
+            wrapper?.classList.add('battery-normal');
+            return t('js.battStNormal');
         case 3:
-            st = $.t("js.outstOnBattery");
-            break;
+            wrapper?.classList.add('battery-low-alert');
+            firstNav?.classList.add('battery-low-nav-alert');
+            return t('js.battStLow');
         case 4:
-            st = $.t("js.outstOnSmartBoost");
-            break;
-        case 5:
-            st = $.t("js.outstTimedSleeping");
-            break;
-        case 6:
-            st = $.t("js.outstSoftwareBypass");
-            break;
-        case 7:
-            st = $.t("js.outstOff");
-            break;
-        case 8:
-            st = $.t("js.outstRebooting");
-            break;
-        case 9:
-            st = $.t("js.outstSwitchedBypass");
-            break;
-        case 10:
-            st = $.t("js.outstHardwareFailureBypass");
-            break;
-        case 11:
-            st = $.t("js.outstSleepingUntilPowerReturn");
-            break;
-        case 12:
-            st = $.t("js.outstOnSmartTrim");
-            break;
-        case 13:
-            st = $.t("js.outstEcoMode");
-            break;
-        case 14:
-            st = $.t("js.outstHotStandby");
-            break;
-        case 15:
-            st = $.t("js.outstOnBatteryTest");
-            break;
-    }
-    return st;
-};
-
-/**
- *
- * @param {*} t
- * @returns {string}
- */
-const secondsToHRts = (t) => {
-    let value = 0;
-    let ts = "";
-    if (t > 31556952) {
-        value = Math.floor(t / 31556952);
-        t = t % 31556952;
-        ts = value + " " + $.t("js.year", { count: value }) + " ";
-    }
-    if (t > 86400) {
-        value = Math.floor(t / 86400);
-        t = t % 86400;
-        ts = ts + value + " " + $.t("js.day", { count: value }) + " ";
-    }
-    if (t > 3600) {
-        value = Math.floor(t / 3600);
-        t = t % 3600;
-        ts = ts + value + " " + $.t("js.hr", { count: value }) + " ";
-    }
-    if (t > 60) {
-        value = Math.floor(t / 60);
-        t = t % 60;
-        ts = ts + value + " " + $.t("js.min") + " ";
-    }
-    if (t > 0) {
-        ts = ts + t + " " + $.t("js.sec");
-    }
-    return ts;
-};
-
-/**
- *
- * @param {*} s
- * @returns {*}
- */
-const batteryDiagStatusToString = (s) => {
-    let t = $.t("js.battStNormal");
-    switch (s) {
-        case 3:
+            wrapper?.classList.add('battery-faulty-alert');
+            firstNav?.classList.add('battery-faulty-nav-alert');
+            return t('js.battStFaulty');
+        case 1:
         default:
-            break;
-        case 4:
-            t = $.t("js.battStFault");
-            break;
-        case 7:
-            t = $.t("js.battStCapacityLow");
-            break;
+            wrapper?.classList.add('battery-unknown');
+            return t('js.battStUnknown');
     }
-    return t;
 };
 
 /**
- * Returns the battery status name and/or changes dashboard indicator state
- * @param {*} t
- * @returns {*}
- */
-const batteryStatusToString = (t, alterIndicators = true) => {
-    let r = $.t("js.battStNormal");
-    if (alterIndicators) {
-        $(".indicators-wrapper").removeClass("battery-low-alert battery-faulty-alert battery-unknown battery-normal");
-        $(".sidebar li:first-child").removeClass("battery-low-nav-alert battery-faulty-nav-alert");
-    }
-    switch (t) {
-        default:
-        case 1:     // Unknown
-            alterIndicators && $(".indicators-wrapper").addClass("battery-unknown");
-                // pt.attr("class", "blink-led fill-[#7a7a7a]");
-            r = $.t("js.battStUnknown");
-            break;
-        case 2:     // Normal
-            alterIndicators && $(".indicators-wrapper").addClass("battery-normal");
-                // pt.attr("class", "blink-led fill-[#8df478]");
-            break;
-        case 3:     // Battery Low
-            if (alterIndicators) {
-                // pt.attr("class", "blink-led fill-[#ffda90]");
-                // swith UI innto notification mode
-                $(".indicators-wrapper").addClass("battery-low-alert");
-                $(".sidebar li:first-child").addClass(
-                    "battery-low-nav-alert"
-                );
-            }
-            r = $.t("js.battStLow");
-            break;
-        case 4:     // Battery faulty
-            if (alterIndicators) {
-                // pt.attr("class", "blink-led fill-[#ff9898]");
-                $(".indicators-wrapper").addClass("battery-faulty-alert");
-                $(".sidebar li:first-child").addClass(
-                    "battery-faulty-nav-alert"
-                );
-            }
-            r = $.t("js.battStFaulty");
-            break;
-    }
-    return r;
-};
-
-/**
- * Get nnumber of Days in a month
- * @param {*} month range: 0-11
- * @param {*} year
- * @returns
+ * Get number of days in a month (month range: 0-11)
  */
 function daysInMonth(year, month) {
-    switch (month) {
-        case 1: // February
-            return (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28;
-        case 0: // January
-        case 2: // March
-        case 4: // May
-        case 6: // July
-        case 7: // August
-        case 9: // October
-        case 11: // December
-            return 31;
-        case 3: // April
-        case 5: // June
-        case 8: // September
-        case 10: // November
-            return 30;
-        default:
-            return -1; // Invalid month
-    }
+    if (month < 0 || month > 11) return -1;
+    return new Date(year, month + 1, 0).getDate();
 }
-
-function parents(el, selector, filter) {
-    let parentSelector = (selector === undefined) ? document : document.querySelector(selector);
-    var parents = [];
-    var pNode = el.parentNode;
-
-    while (pNode !== parentSelector) {
-        var element = pNode;
-
-        if(filter === undefined){
-            parents.push(element); // Push that parentSelector you wanted to stop at
-        }else{
-            element.classList.contains(filter) && parents.push(element);
-        }
-        pNode = element.parentNode;
-    }
-
-    return parents;
-}
-
 
 export {
+    outputStatusToString,
     outputStatusToSting,
     secondsToHRts,
     batteryDiagStatusToString,
     batteryStatusToString,
-    daysInMonth,
-    parents
-}
+    daysInMonth
+};

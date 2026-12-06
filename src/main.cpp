@@ -11,12 +11,8 @@
 #####################################################################################
 */
 
-/* NOTE:
-    ******** DEVELOPERs' MEMO
-
-*/
-
 #include <sys/random.h>
+#include <esp_task_wdt.h>
 #include "helpers.h"
 #include "FS.h"
 #include "FFat.h"
@@ -29,9 +25,13 @@
 #include "ntpc.h"
 
 #if ((WIFI_RECONNECT_METHOD == 2) || (WIFI_RECONNECT_METHOD == 3))
-unsigned long _last_connection_update = 0;
+static unsigned long _last_connection_update = 0;
 #endif
-unsigned long _reboot_scheduled_at = 0;
+static unsigned long _last_sta_retry = 0;
+static uint8_t _sta_retry_count = 0;
+static unsigned long _reboot_scheduled_at = 0;
+static unsigned long _reboot_delay_ms = 2000UL;
+static bool _wifi_events_registered = false;
 
 config_t config;
 session_t session;
@@ -46,22 +46,24 @@ fLogClass logsnmp(_snmpLogPath, SNMP_LOG_SIZE);
 fLogClass logTempMon(_logTempMonPath, MTEMP_LOG_SIZE);
 fLogClass logDataMon(_logDataMonPath, MDATA_LOG_SIZE);
 NTPClientClass ntp;
-wifi_event_id_t wifiEvtCon, wifiEvtDscon;
 
 /**
- * @brief Custom system reset function
- *
+ * @brief Custom system reset function (rollover-safe elapsed time check)
  */
 void systemReboot()
 {
-    if (_reboot_scheduled_at != 0 && _reboot_scheduled_at + 2000UL >= millis())
+    if (_reboot_scheduled_at != 0 && (millis() - _reboot_scheduled_at) >= _reboot_delay_ms)
     {
-        logsys.put("-- reboot --");
+        if (systemEvent.isActiveFilesystem)
+        {
+            logsys.flushQueue();
+            logsnmp.flushQueue();
+            logsys.put("-- reboot --");
+            FFat.end();
+            systemEvent.isActiveFilesystem = false;
+        }
         snmpagent.kill();
-        FFat.end();
         __DL("(!) reboot...");
-        // hard reset - can leave some of the registers in the old state
-        // which can lead to problems ESP.reset(), using soft-reboot instead
         ESP.restart();
     }
 }
@@ -69,146 +71,106 @@ void systemReboot()
 /**
  * @brief Setup timer for upcoming reboot
  *
+ * @param now true = immediate reboot on next loop tick; false = 2s grace period to flush HTTP replies
  */
 void scheduleReboot(bool now)
 {
     if (_reboot_scheduled_at == 0)
     {
-        _reboot_scheduled_at = now ? millis() + 2000UL : millis();
-        __DL("(i) reboot has been scheduled in 2s...");
+        _reboot_delay_ms = now ? 0UL : 2000UL;
+        _reboot_scheduled_at = millis();
+        // Ensure _reboot_scheduled_at is never 0 (sentinel for unscheduled)
+        if (_reboot_scheduled_at == 0)
+            _reboot_scheduled_at = 1;
+        __DL("(i) reboot has been scheduled...");
     }
 }
 
 /**
- * @brief Unified WiFi event handler
+ * @brief Unified WiFi event handler (registered once in setup()).
+ *        Runs inside ESP-IDF sys_evt task (small stack) — MUST NOT allocate heap
+ *        or perform blocking FATFS I/O; uses stack buffers and logsys.enqueue().
  *
  * @param e
  */
 void wifiEventHandler(arduino_event_t *e)
 {
-    char *b;
-    _CHB(b, 128);
+    char b[24] = {0};
+
     if (e->event_id == ARDUINO_EVENT_WIFI_AP_STACONNECTED)
     {
-        sprintf(b, "%02X:%02X:%02X:%02X:%02X:%02X",
-                e->event_info.wifi_ap_staconnected.mac[0],
-                e->event_info.wifi_ap_staconnected.mac[1],
-                e->event_info.wifi_ap_staconnected.mac[2],
-                e->event_info.wifi_ap_staconnected.mac[3],
-                e->event_info.wifi_ap_staconnected.mac[4],
-                e->event_info.wifi_ap_staconnected.mac[5]);
+        snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 e->event_info.wifi_ap_staconnected.mac[0],
+                 e->event_info.wifi_ap_staconnected.mac[1],
+                 e->event_info.wifi_ap_staconnected.mac[2],
+                 e->event_info.wifi_ap_staconnected.mac[3],
+                 e->event_info.wifi_ap_staconnected.mac[4],
+                 e->event_info.wifi_ap_staconnected.mac[5]);
 #ifdef DEBUG
         __DF("(i) %s connected, %d total\n", b, WiFi.softAPgetStationNum());
 #endif
-        logsys.put("(i) %s connected, %d total", b, WiFi.softAPgetStationNum());
+        logsys.enqueue("(i) %s connected, %d total", b, WiFi.softAPgetStationNum());
     }
     else if (e->event_id == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED)
     {
-        sprintf(b, "%02X:%02X:%02X:%02X:%02X:%02X",
-                e->event_info.wifi_ap_stadisconnected.mac[0],
-                e->event_info.wifi_ap_stadisconnected.mac[1],
-                e->event_info.wifi_ap_stadisconnected.mac[2],
-                e->event_info.wifi_ap_stadisconnected.mac[3],
-                e->event_info.wifi_ap_stadisconnected.mac[4],
-                e->event_info.wifi_ap_stadisconnected.mac[5]);
+        snprintf(b, sizeof(b), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 e->event_info.wifi_ap_stadisconnected.mac[0],
+                 e->event_info.wifi_ap_stadisconnected.mac[1],
+                 e->event_info.wifi_ap_stadisconnected.mac[2],
+                 e->event_info.wifi_ap_stadisconnected.mac[3],
+                 e->event_info.wifi_ap_stadisconnected.mac[4],
+                 e->event_info.wifi_ap_stadisconnected.mac[5]);
 #ifdef DEBUG
         __DF("(i) %s disconnected, %d left\n", b, WiFi.softAPgetStationNum());
 #endif
-        logsys.put("%s disconnected, %d left", b, WiFi.softAPgetStationNum());
+        logsys.enqueue("%s disconnected, %d left", b, WiFi.softAPgetStationNum());
     }
-    else if (e->event_id == ARDUINO_EVENT_WIFI_STA_CONNECTED)
+    else if (e->event_id == ARDUINO_EVENT_WIFI_STA_GOT_IP)
     {
+        // Network is truly usable only after DHCP assigns an IP
 #ifdef DEBUG
-        __DF("(i) connected to AP: %s\n", (char *)e->event_info.wifi_sta_connected.ssid);
+        __DF("(i) connected to AP, IP: %s\n", WiFi.localIP().toString().c_str());
 #endif
-        logsys.put("(i) connected to AP: %s", (char *)e->event_info.wifi_sta_connected.ssid);
+        logsys.enqueue("(i) connected to AP, IP: %s", WiFi.localIP().toString().c_str());
         systemEvent.wifiAPConnectSuccess = true;
         systemEvent.wifiIsInAPMode = false;
+        _sta_retry_count = 0;
     }
-    else if (e->event_id == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+    else if (e->event_id == ARDUINO_EVENT_WIFI_STA_DISCONNECTED ||
+             e->event_id == ARDUINO_EVENT_WIFI_STA_LOST_IP)
     {
 #ifdef DEBUG
-        __DF("(i) disconnected from AP: %s\n", (char *)e->event_info.wifi_sta_disconnected.ssid);
+        __DL("(i) disconnected from AP");
 #endif
-        // logsys.put("(i) disconnected from AP: %s", (char *)e->event_info.wifi_sta_disconnected.ssid);
         systemEvent.wifiAPConnectSuccess = false;
     }
-    _CHBD(b);
 }
 
 /**
- * @brief Initialize AP for setup process
- *
+ * @brief Initialize AP for setup / fallback mode
  */
 void setAP()
 {
-    char *_ssid;
-    _CHB(_ssid, 24);
+    char _ssid[28] = {0};
     long salt = random(1000UL, 9999UL);
-    sprintf(_ssid, "%s.%ld", sysModel, salt);
+    snprintf(_ssid, sizeof(_ssid), "%s.%ld", sysModel, salt);
 #ifdef DEBUG
     __DL("(i) setting AP");
 #endif
-    // WiFi events
-    wifiEvtCon = WiFi.onEvent(wifiEventHandler, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
-    wifiEvtDscon = WiFi.onEvent(wifiEventHandler, ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
-    // IPAddress ip;
-    // Running WiFi.disconnect() is to shut down a connection
-    // to an access point that module may have automatically
-    // made using previously saved credentials.
     WiFi.disconnect();
-    // delay(100);
     WiFi.mode(WIFI_MODE_APSTA);
-    // uint8_t mac[6];
-    // TODO: WiFi.softAPmacAddress(mac);
-    // WiFi.softAPConfig(ip, gw, subnet);
     WiFi.softAP(_ssid, config.apkey);
-    // - Sets the max transmit power, in dBm. Values range from 0 to 20.5 [dBm]
-    //   inclusive, and should be multiples of 0.25. This is essentially a thin
-    //   wrapper around the SDK’s system_phy_set_max_tpw() api call.
-    // WiFi.setOutputPower(20.0);
-    _CHBD(_ssid);
 #ifdef DEBUG
     __DL("(i) AP started");
 #endif
     systemEvent.wifiIsInAPMode = true;
-}
-
-/**
- * @brief Waiting for a connection to be established,
- *        initialise AP if connection failed (WIFI_RECONNECT_METHOD == [1, 2])
- *
- * @return true - connection succeeded
- * @return false - connection failed
- */
-bool waitSTA()
-{
-    // uint8_t cntr = 0;
 #if ((WIFI_RECONNECT_METHOD == 2) || (WIFI_RECONNECT_METHOD == 3))
     _last_connection_update = millis();
 #endif
-    if (WiFi.waitForConnectResult() != WL_CONNECTED)
-    {
-#ifdef DEBUG
-        __DF("(!) connect to AP failed, err: %d\n", WiFi.status());
-#endif
-        logsys.put("(!) connect to AP failed, err: %d\n", WiFi.status());
-#if ((WIFI_RECONNECT_METHOD == 1) || (WIFI_RECONNECT_METHOD == 2))
-        setAP();
-#endif
-        return false;
-    }
-    // initialize if it hasn't been activated afore
-    if (!systemEvent.isActiveSnmpAgent)
-    {
-        snmpagent.init();
-    }
-    return true;
 }
 
 /**
- * @brief Normal operation mode (setup complete)
- *
+ * @brief Non-blocking STA initialization (connection completion is tracked by wifiEventHandler)
  */
 void setSTA()
 {
@@ -220,95 +182,167 @@ void setSTA()
         __DL("(!) no ssid");
         return;
     }
-    // WiFi events
-    wifiEvtCon = WiFi.onEvent(wifiEventHandler, ARDUINO_EVENT_WIFI_STA_CONNECTED);
-    wifiEvtDscon = WiFi.onEvent(wifiEventHandler, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-    // Running WiFi.disconnect() is to shut down a connection
-    // to an access point that module may have automatically
-    // made using previously saved credentials.
+    WiFi.softAPdisconnect(true);
     WiFi.disconnect();
-    // delay(100);
-    // beacon idle timeout
-    // esp_wifi_set_inactive_time();
-    // WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
     WiFi.mode(WIFI_MODE_STA);
     WiFi.setSleep(WIFI_PS_NONE);
 #if WIFI_RECONNECT_METHOD == 4
     WiFi.setAutoReconnect(true);
 #endif
     WiFi.begin(config.ssid, config.ssidkey);
-    waitSTA();
+    systemEvent.wifiIsInAPMode = false;
+    _sta_retry_count = 0;
+    _last_sta_retry = millis();
+#if ((WIFI_RECONNECT_METHOD == 2) || (WIFI_RECONNECT_METHOD == 3))
+    _last_connection_update = millis();
+#endif
 }
 
 /**
- * @brief
- *
+ * @brief Non-blocking Wi-Fi state machine with exponential STA backoff
+ *        (15s, 30s, 60s, 60s, 60s = ~3m45s) before falling back to AP mode.
+ */
+static void wifiManageConnection()
+{
+    if (systemEvent.wifiAPConnectSuccess)
+    {
+        // Initialize SNMP agent once network IP is active
+        if (!systemEvent.isActiveSnmpAgent)
+        {
+            snmpagent.init();
+        }
+        return;
+    }
+
+#if WIFI_RECONNECT_METHOD == 2
+    // In AP fallback mode with no active setup clients, periodically retry configured STA
+    if (systemEvent.wifiIsInAPMode && strlen(config.ssid) != 0 && WiFi.softAPgetStationNum() == 0 &&
+        (_last_connection_update == 0 || (millis() - _last_connection_update >= 120000UL)))
+    {
+        logsys.enqueue("(i) AP idle; retrying STA (%s)", config.ssid);
+        _sta_retry_count = 0;
+        setSTA();
+        return;
+    }
+#endif
+
+#if ((WIFI_RECONNECT_METHOD == 1) || (WIFI_RECONNECT_METHOD == 2) || (WIFI_RECONNECT_METHOD == 3))
+    if (!systemEvent.wifiIsInAPMode && strlen(config.ssid) != 0)
+    {
+        static const unsigned long STA_RETRY_BACKOFF_MS[5] = {15000UL, 30000UL, 60000UL, 60000UL, 60000UL};
+        unsigned long retryInterval = (WIFI_RECONNECT_METHOD == 3)
+                                          ? 120000UL
+                                          : STA_RETRY_BACKOFF_MS[(_sta_retry_count < 5) ? _sta_retry_count : 4];
+        if (millis() - _last_sta_retry >= retryInterval)
+        {
+            _last_sta_retry = millis();
+            _sta_retry_count++;
+#if ((WIFI_RECONNECT_METHOD == 1) || (WIFI_RECONNECT_METHOD == 2))
+            if (_sta_retry_count >= 5)
+            {
+                logsys.enqueue("(!) STA reconnect failed (%d tries), entering AP fallback", _sta_retry_count);
+                _sta_retry_count = 0;
+                setAP();
+                return;
+            }
+#endif
+            WiFi.reconnect();
+        }
+    }
+#endif
+}
+
+/**
+ * @brief Hardware and service setup
  */
 void setup()
 {
 #if defined(DEBUG_ESP_PORT)
     Serial.begin(SERIAL_BAUD);
 #endif
-    // init FS
-    if (!FFat.begin(false, "", 10U, "storage"))
+
+    // Register unified Wi-Fi event listener once for the entire device lifetime
+    if (!_wifi_events_registered)
     {
-        __DL("(!) storage mount failed");
-        return;
+        WiFi.onEvent(wifiEventHandler);
+        _wifi_events_registered = true;
     }
-#if defined(DEBUG) && DEBUG != 6
+
+    // Load NVS config early so AP/STA credentials are available even if FFat fails
+    eemem.init();
+
+    // Init FFat storage
+    bool fsReady = FFat.begin(false, "", 16U, "storage");
+    if (!fsReady)
+    {
+        __DL("(!) storage mount failed - entering safe recovery mode");
+    }
     else
     {
+#if defined(DEBUG) && DEBUG != 6
         unsigned int totalBytes = FFat.totalBytes();
         unsigned int usedBytes = FFat.usedBytes();
-        __DL("File sistem info:");
+        __DL("File system info:");
         __DF("  Total space:      %u byte\n", totalBytes);
         __DF("  Total space used: %u byte\n", usedBytes);
-    }
 #endif
-    // checking if there are required directories
-    if (!FFat.exists(_logDirPath) && !FFat.mkdir(_logDirPath))
-    {
-        __DL("(!) make log dir failed");
-        return;
+        if ((!FFat.exists(_logDirPath) && !FFat.mkdir(_logDirPath)) ||
+            (!FFat.exists(_dataDirPath) && !FFat.mkdir(_dataDirPath)))
+        {
+            __DL("(!) make log/data dir failed");
+            fsReady = false;
+        }
     }
-    if (!FFat.exists(_dataDirPath) && !FFat.mkdir(_dataDirPath))
+
+    systemEvent.isActiveFilesystem = fsReady;
+
+    if (fsReady)
     {
-        __DL("(!) make data dir failed");
-        return;
+        logsys.touch();
+        logsnmp.touch();
+        logTempMon.touch();
+        logDataMon.touch();
     }
-    systemEvent.isActiveFilesystem = true;
-    // Config
-    eemem.init();
-    // assure all the logs are ready
-    logsys.touch();
-    logsnmp.touch();
-    logTempMon.touch();
-    logDataMon.touch();
-    // monitor
+
+    // Initialize UPS hardware monitor (fan control + SPI slave)
     if (monitor.init() == OKAY)
     {
         __DL("(i) hardware monitor init done");
     }
-    // WiFi
+
+    // Wi-Fi initialization
     if (strlen(config.ssid) == 0)
     {
-        // Inform #1
-        logsys.put("-- init AP --");
+        if (fsReady)
+            logsys.put("-- init AP --");
         setAP();
     }
     else
     {
-        // Inform #1
-        logsys.put("-- init STA --");
+        if (fsReady)
+            logsys.put("-- init STA --");
         setSTA();
     }
-    // in both cases init web server
-    httpdInit();
+
+    // Start full web server or minimal OTA recovery server if storage mount failed
+    if (fsReady)
+    {
+        httpdInit();
+    }
+    else
+    {
+        httpdInitSafeMode();
+    }
+
+    // Subscribe main loopTask to ESP-IDF Task Watchdog for automatic recovery on hangs
+    if (esp_task_wdt_status(NULL) != ESP_OK)
+    {
+        esp_task_wdt_add(NULL);
+    }
 }
 
 /**
- * @brief
- *
+ * @brief Main non-blocking cooperative loop
  */
 void loop()
 {
@@ -317,50 +351,35 @@ void loop()
 #if defined(DEBUG_ESP_PORT)
         serialLoop();
 #endif
-        if (!systemEvent.isActiveFilesystem)
-            return;
-        if (ntp.loop() == OKAY)
+        if (systemEvent.isActiveFilesystem)
         {
-            logsys.putts("%s sync: tz(%i) dl(%i)", config.ntpServer, config.ntpTimeOffset, config.ntpDaylightOffset);
+            // Flush deferred logs queued by AsyncTCP or WiFi event tasks
+            logsys.flushQueue();
+            logsnmp.flushQueue();
+
+            if (ntp.loop() == OKAY)
+            {
+                logsys.putts("%s sync: tz(%i) dl(%i)", config.ntpServer, config.ntpTimeOffset, config.ntpDaylightOffset);
 #if defined(DEBUG) && DEBUG != 6
-            __DF("%s sync: tz(%i) dl(%ld)\n", config.ntpServer, config.ntpTimeOffset, config.ntpDaylightOffset);
+                __DF("%s sync: tz(%i) dl(%ld)\n", config.ntpServer, config.ntpTimeOffset, config.ntpDaylightOffset);
 #endif
+            }
         }
-        // always query
+
+        // Always keep cooling and UPS SPI telemetry active even if FS failed
         monitor.loop();
-        //
         optimistic_yield(5);
-        // resolve connection issues
-        if (systemEvent.wifiAPConnectSuccess)
+
+        wifiManageConnection();
+
+        if (systemEvent.wifiAPConnectSuccess && systemEvent.isActiveSnmpAgent)
         {
             snmpagent.loop();
         }
-#if WIFI_RECONNECT_METHOD == 2
-        else if (systemEvent.wifiIsInAPMode && strlen(config.ssid) != 0 && WiFi.softAPgetStationNum() == 0
-            && (_last_connection_update == 0 || (millis() - _last_connection_update >= 120000UL)))
-        {
-            // testSTA();
-            WiFi.mode(WIFI_MODE_STA);
-            WiFi.reconnect();
-            _last_connection_update = millis();
-        }
-#endif
-#if ((WIFI_RECONNECT_METHOD == 1) || (WIFI_RECONNECT_METHOD == 2))
-        else if (!systemEvent.wifiIsInAPMode)
-        {
-            WiFi.reconnect();
-            waitSTA();
-        }
-#elif WIFI_RECONNECT_METHOD == 3
-        else if (!systemEvent.wifiIsInAPMode && strlen(config.ssid) != 0
-            && (_last_connection_update == 0 || (millis() - _last_connection_update >= 120000UL)))
-        {
-            WiFi.reconnect();
-            waitSTA();
-        }
-#endif
+
         httpdLoop();
     }
-    // yield();
+
     systemReboot();
+    esp_task_wdt_reset();
 }

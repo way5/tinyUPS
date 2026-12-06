@@ -22,6 +22,7 @@
 bool updaterGetReady();
 bool updaterWriteData(uint8_t *data, size_t len, bool final);
 bool _updaterWritePartition(size_t len);
+void updaterReset();
 bool updaterInProgress();
 bool updaterHasErrors();
 esp_err_t updaterLastError();

@@ -1,9 +1,9 @@
 /*
 #####################################################################################
-# File: update.cpp                                                                  #
-# File Created: Monday, 8th January 2024 11:04:58 pm                                #
+# File: updater.cpp                                                                 #
+# File Created: Monday, 8th January 2024 11:05:01 pm                                #
 # Author: Sergey Ko                                                                 #
-# Last Modified: Sunday, 8th June 2025 1:24:26 am                                   #
+# Last Modified: Sunday, 8th June 2025 1:23:44 am                                   #
 # Modified By: Sergey Ko                                                            #
 # License: CC-BY-NC-4.0 (https://creativecommons.org/licenses/by-nc/4.0/legalcode)  #
 #####################################################################################
@@ -12,130 +12,155 @@
 */
 
 #include "updater.h"
+#include <cstring>
 
 static __attribute__((aligned(4))) uint8_t *upFsBuffer = nullptr;
 static const esp_partition_t *upFsPartn = nullptr;
 static size_t upFsBufferCursor = 0;
-// filesystem standard header offset
-static size_t upFsOffset = 0x1000;
-static esp_err_t upFsErr = 0;
+// Filesystem standard header offset (4 KB FATFS wear-leveling sector)
+static constexpr size_t UP_FS_INITIAL_OFFSET = 0x1000;
+static size_t upFsOffset = UP_FS_INITIAL_OFFSET;
+static esp_err_t upFsErr = ESP_OK;
 
 /**
- * @brief Prepeare buffer and retrieve partition pointer
- *
- * @return true
- * @return false
+ * @brief Free updater scratch buffer and reset partition streaming state
+ */
+void updaterReset()
+{
+    if (upFsBuffer != nullptr)
+    {
+        free(upFsBuffer);
+        upFsBuffer = nullptr;
+    }
+    upFsPartn = nullptr;
+    upFsBufferCursor = 0;
+    upFsOffset = UP_FS_INITIAL_OFFSET;
+    upFsErr = ESP_OK;
+}
+
+/**
+ * @brief Prepare 4 KB sector buffer and locate FAT data partition
  */
 bool updaterGetReady()
 {
-    // prepare buffer
+    updaterReset();
+
     upFsBuffer = reinterpret_cast<uint8_t *>(malloc(SPI_FLASH_SEC_SIZE));
-    // looking for the partition
+    if (upFsBuffer == nullptr)
+    {
+        upFsErr = ESP_ERR_NO_MEM;
+        return false;
+    }
+    memset(upFsBuffer, 0xFF, SPI_FLASH_SEC_SIZE);
+
     upFsPartn = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, NULL);
     if (!upFsPartn)
     {
+        updaterReset();
+        upFsErr = ESP_ERR_NOT_FOUND;
         return false;
     }
     return true;
 }
 
 /**
- * @brief Erases and writes data onto data partition
- *        returns true if there is no error
+ * @brief Buffer incoming upload chunks and flush 4 KB sectors to FAT partition.
+ *        When final == true, pads any trailing partial sector with 0xFF and flushes it
+ *        so the end of filesystem.bin is never dropped and flash erases stay 4 KB-aligned.
  *
  * @param data
  * @param len
- * @return true
- * @return false
+ * @param final
+ * @return true if no error
  */
 bool updaterWriteData(uint8_t *data, size_t len, bool final)
 {
+    if (upFsBuffer == nullptr || upFsPartn == nullptr)
+    {
+        upFsErr = ESP_ERR_INVALID_STATE;
+        return false;
+    }
+
     size_t remLen = len;
-    while ((upFsBufferCursor + remLen) > SPI_FLASH_SEC_SIZE)
+    while (remLen > 0 && (upFsBufferCursor + remLen) >= SPI_FLASH_SEC_SIZE)
     {
         size_t remData = (SPI_FLASH_SEC_SIZE - upFsBufferCursor);
         memcpy(upFsBuffer + upFsBufferCursor, data + (len - remLen), remData);
-        // erasing and writing
         if (!_updaterWritePartition(SPI_FLASH_SEC_SIZE))
+        {
             return false;
-        // tail length
+        }
         remLen -= remData;
     }
-    // process the remaining data
-    memcpy(upFsBuffer + upFsBufferCursor, data + (len - remLen), remLen);
-    upFsBufferCursor += remLen;
-    // skip any trailing data
-    if (remLen == upFsPartn->size - upFsOffset)
+
+    if (remLen > 0)
     {
-        if (!_updaterWritePartition(remLen))
-            return false;
+        memcpy(upFsBuffer + upFsBufferCursor, data + (len - remLen), remLen);
+        upFsBufferCursor += remLen;
     }
+
+    // Flush final partial sector padded with erased-flash 0xFF bytes
+    if (final && upFsBufferCursor > 0)
+    {
+        memset(upFsBuffer + upFsBufferCursor, 0xFF, SPI_FLASH_SEC_SIZE - upFsBufferCursor);
+        if (!_updaterWritePartition(SPI_FLASH_SEC_SIZE))
+        {
+            return false;
+        }
+    }
+
     return true;
 }
 
 /**
- * @brief Flush the buffer
- *        returns true if there was no error
+ * @brief Erase and program one 4 KB sector to the FAT partition
  *
- * @return true
- * @return false
+ * @param len Sector-aligned byte count
+ * @return true on ESP_OK
  */
 bool _updaterWritePartition(size_t len)
 {
-    // erasing
+    if (upFsPartn == nullptr || upFsBuffer == nullptr)
+    {
+        upFsErr = ESP_ERR_INVALID_STATE;
+        return false;
+    }
+    // Prevent writing beyond partition bounds
+    if (upFsOffset + len > upFsPartn->size)
+    {
+        upFsErr = ESP_ERR_INVALID_SIZE;
+        return false;
+    }
+
     upFsErr = esp_partition_erase_range(upFsPartn, upFsOffset, len);
     if (upFsErr != ESP_OK)
     {
-        // #if DEBUG == 2
-        __DF("(!) partition erase error [%d] at offset [%d] length [%d]\n", upFsErr, upFsOffset, len);
-        // #endif
+        __DF("(!) partition erase error [%d] at offset [%u] length [%u]\n", upFsErr, upFsOffset, len);
         return false;
     }
-    // writing
+
     upFsErr = esp_partition_write(upFsPartn, upFsOffset, upFsBuffer, len);
     if (upFsErr != ESP_OK)
     {
-        // #if DEBUG == 2
-        __DF("(!) partition write error [%d] at offset [%d] length [%d]\n", upFsErr, upFsOffset, len);
-        // #endif
+        __DF("(!) partition write error [%d] at offset [%u] length [%u]\n", upFsErr, upFsOffset, len);
         return false;
     }
-    // reset cursor
-    upFsBufferCursor = 0;
-    // touch offset
-    upFsOffset += len;
 
+    upFsBufferCursor = 0;
+    upFsOffset += len;
     return true;
 }
 
-/**
- * @brief Returns false if there were no update made,
- *        true if update was made
- *
- * @return true
- * @return false
- */
 bool updaterInProgress()
 {
     return (upFsPartn != nullptr);
 }
 
-/**
- * @brief Returns ESP_OM if there were no errors during update
- *
- * @return esp_err_t
- */
 esp_err_t updaterLastError()
 {
     return upFsErr;
 }
 
-/**
- * @brief Returns true if an error has occurred
- *
- * @return true
- * @return false
- */
 bool updaterHasErrors()
 {
     return (upFsErr != ESP_OK);

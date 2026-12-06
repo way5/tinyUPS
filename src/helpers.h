@@ -29,6 +29,8 @@
 
 #include <WiFi.h>
 #include <sys/param.h>
+#include <cmath>
+#include <climits>
 
 // #define DEBUG                           3
 #define _STRING(x)                      #x
@@ -135,15 +137,23 @@ typedef struct
 } config_t;
 extern config_t config;
 
-// session for web server
-typedef struct
+// Multi-session table with sliding idle timeout so logging in from a second
+// browser/device never locks out the admin.
+struct session_slot_t
 {
-    char authToken[64] = "";
-    unsigned long authTimeout = 0;
-} session_t;
+    char token[40] = "";
+    unsigned long lastActivity = 0;
+};
+
+struct session_t
+{
+    static constexpr uint8_t MAX_SESSIONS = 3;
+    session_slot_t slots[MAX_SESSIONS];
+};
 extern session_t session;
 
 // system events
+// Cross-task flags (written from WiFi event task / AsyncTCP / loopTask) are marked volatile.
 typedef struct
 {
     bool upsBatteryStatusChange = false;
@@ -151,12 +161,12 @@ typedef struct
     bool upsBatteryCapacityChange = true;
     // when failed to connect to config.ssid
     bool isActiveFilesystem = false;
-    bool wifiIsInAPMode = false;
-    bool wifiAPConnectSuccess = false;
+    volatile bool wifiIsInAPMode = false;
+    volatile bool wifiAPConnectSuccess = false;
     bool isActiveSnmpAgent = false;
     bool isActiveHttpd = false;
     bool isActiveMonitor = false;
-    bool updateInProgress = false;
+    volatile bool updateInProgress = false;
 } common_event_t;
 extern common_event_t systemEvent;
 

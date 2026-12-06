@@ -13,13 +13,23 @@
 
 #include "vica_bflow_rev900.h"
 
-rx_value_t WORD_ALIGNED_ATTR _rxBuffer[MONSPI_RX_BUFFER_LENGTH] = {0};
-spi_slave_interface_config_t spiSlaveConfig;
-spi_bus_config_t spiBusConfig;
-spi_slave_transaction_t spiTrans;
+static rx_value_t WORD_ALIGNED_ATTR _rxBuffer[MONSPI_RX_BUFFER_LENGTH] = {0};
+static spi_slave_interface_config_t spiSlaveConfig = {};
+static spi_bus_config_t spiBusConfig = {};
+static spi_slave_transaction_t spiTrans = {};
 
-const uint8_t _voltageAvgCounterMax = 20;
-const uint8_t _loadAvgCounterMax = 5;
+// Lock-free single-producer (ISR) / single-consumer (loopTask) ring buffer.
+// Keeping decoding in task context avoids Flash-cache crashes and shared-struct races.
+static constexpr uint8_t SPI_RING_SIZE = 32;
+static DRAM_ATTR rx_value_t _spiRing[SPI_RING_SIZE] = {0};
+static volatile uint8_t _spiRingHead = 0;
+static volatile uint8_t _spiRingTail = 0;
+// Tracks whether spiTrans is currently queued in ESP-IDF SPI slave DMA queue
+// so timeouts never re-queue duplicate pointers to the same transaction struct.
+static bool _spiTransQueued = false;
+
+static const uint8_t _voltageAvgCounterMax = 20;
+static const uint8_t _loadAvgCounterMax = 5;
 
 static uint8_t _lastAddress = 0;
 static uint16_t _inputVoltageTmp = 0;
@@ -37,378 +47,364 @@ static uint8_t _eventBatteryCapacityChange[3] = {0};
 static uint8_t _eventOutputStatusChange[3] = {0};
 
 /**
- * @brief Clear the RX buffer
- *
-*/
-inline static void spiBuffereClear() {
-    uint8_t i = 0;
-    while(i < MONSPI_RX_BUFFER_LENGTH) {
+ * @brief Clear the DMA RX buffer
+ */
+inline static void IRAM_ATTR spiBufferClear()
+{
+    for (uint8_t i = 0; i < MONSPI_RX_BUFFER_LENGTH; i++)
+    {
         _rxBuffer[i] = 0;
-        i ++;
     }
 }
 
 /**
  * @brief Decode segment display digit code into decimal value
- *
- * @param value
- * @return uint8_t
-*/
-inline static uint8_t lcdDigitToValue(uint8_t & value) {
-    uint8_t r = 0;
-    switch(value) {
-        default:
+ */
+inline static uint8_t lcdDigitToValue(uint8_t value)
+{
+    switch (value)
+    {
+        case 0b00000101: return 1;
+        case 0b01011110: return 2;
+        case 0b01001111: return 3;
+        case 0b00100111: return 4;
+        case 0b01101011: return 5;
+        case 0b01111011: return 6;
+        case 0b01000101: return 7;
+        case 0b01111111: return 8;
+        case 0b01101111: return 9;
         case 0b01111101:
-            // 0
+        default:
+            return 0;
+    }
+}
+
+/**
+ * @brief Decode a single 16-bit LCD controller SPI frame in task context
+ */
+static void processSPIFrame(rx_value_t word)
+{
+    uint8_t addr = static_cast<uint8_t>(word & 0xFF);
+    uint8_t data = static_cast<uint8_t>(word >> 8);
+
+    // Data reading consistency control (valid frame addresses are 160..170 sequentially)
+    if (addr == 160 && _lastAddress != 0)
+    {
+        _lastAddress = 0;
+        return;
+    }
+    else if (addr == 170)
+    {
+        _lastAddress = 0;
+    }
+    else if ((addr < 160 || addr > 170) || (addr != 160 && addr != (_lastAddress + 1)))
+    {
+        _lastAddress = 0;
+        return;
+    }
+    else
+    {
+        _lastAddress = addr;
+    }
+
+    switch (addr)
+    {
+        // Input voltage 1st..3rd digits
+        case 160:
+            _inputVoltageTmp = lcdDigitToValue(data) * 100;
             break;
-        case 0b00000101:
-            r = 1;
+        case 161:
+            _inputVoltageTmp += lcdDigitToValue(data) * 10;
             break;
-        case 0b01011110:
-            r = 2;
+        case 162:
+            _inputVoltageTmp += lcdDigitToValue(data);
+            if (_inputVoltageTmp >= UPS_RATED_LOW_INPUT_VOLTAGE_THRESHOLD)
+            {
+                _inputVoltageAvgSum += _inputVoltageTmp;
+                monitorData.upsAdvInputLineVoltage = _inputVoltageAvgSum / _inputVoltageAvgCount;
+                monitorData.upsHighPrecInputLineVoltage = monitorData.upsAdvInputLineVoltage * 10;
+                _inputVoltageAvgCount++;
+                if (_inputVoltageAvgCount > _voltageAvgCounterMax)
+                {
+                    _inputVoltageAvgCount = 2;
+                    _inputVoltageAvgSum = monitorData.upsAdvInputLineVoltage;
+                }
+            }
+            else if (_inputVoltageTmp == 0)
+            {
+                monitorData.upsAdvInputLineVoltage = 0;
+                monitorData.upsHighPrecInputLineVoltage = 0;
+            }
             break;
-        case 0b01001111:
-            r = 3;
+
+        // Output voltage 1st..3rd digits
+        case 163:
+            _outputVoltageTmp = lcdDigitToValue(data) * 100;
             break;
-        case 0b00100111:
-            r = 4;
+        case 164:
+            _outputVoltageTmp += lcdDigitToValue(data) * 10;
             break;
-        case 0b01101011:
-            r = 5;
+        case 165:
+            _outputVoltageTmp += lcdDigitToValue(data);
+            if (_outputVoltageTmp >= 90)
+            {
+                _outputVoltageAvgSum += _outputVoltageTmp;
+                monitorData.upsAdvOutputVoltage = _outputVoltageAvgSum / _outputVoltageAvgCount;
+                monitorData.upsHighPrecOutputVoltage = monitorData.upsAdvOutputVoltage * 10;
+                _outputVoltageAvgCount++;
+                if (_outputVoltageAvgCount > _voltageAvgCounterMax)
+                {
+                    _outputVoltageAvgCount = 2;
+                    _outputVoltageAvgSum = monitorData.upsAdvOutputVoltage;
+                }
+            }
+            else if (_outputVoltageTmp == 0)
+            {
+                monitorData.upsAdvOutputVoltage = 0;
+                monitorData.upsHighPrecOutputVoltage = 0;
+            }
             break;
-        case 0b01111011:
-            r = 6;
-            break;
-        case 0b01000101:
-            r = 7;
-            break;
-        case 0b01111111:
-            r = 8;
-            break;
-        case 0b01101111:
-            r = 9;
+
+        // BATT MODE+FAULT icons + LOAD BAR + LOW BATT + UNDERLINE
+        case 166:
+        {
+            uint8_t load = data & 0b00000111;
+            uint8_t mode = data >> 3;
+            monitorData.upsDiagBatteryStatus = 3;
+            uint8_t instantLoad = 10;
+            switch (load)
+            {
+                case 0b00000111: instantLoad = 100; break;
+                case 0b00000110: instantLoad = 70; break;
+                case 0b00000100: instantLoad = 40; break;
+                default:
+                case 0:          instantLoad = 10; break;
+            }
+            _loadAvgSum += instantLoad;
+            monitorData.upsAdvOutputLoad = _loadAvgSum / _loadAvgCount;
+            _loadAvgCount++;
+            if (_loadAvgCount > _loadAvgCounterMax)
+            {
+                _loadAvgCount = 2;
+                _loadAvgSum = monitorData.upsAdvOutputLoad;
+            }
+
+            switch (mode)
+            {
+                default:
+                case 0b00001000: // normal operation
+                    _eventOutputStatusChange[_eventBufferCursor] = 2;
+                    _eventBatteryStatusChange[_eventBufferCursor] = 2;
+                    break;
+                case 0b00001001: // on battery
+                    _eventOutputStatusChange[_eventBufferCursor] = 3;
+                    _eventBatteryStatusChange[_eventBufferCursor] = 2;
+                    break;
+                case 0b00001011: // on battery + battery low
+                    _eventOutputStatusChange[_eventBufferCursor] = 3;
+                    _eventBatteryStatusChange[_eventBufferCursor] = 3;
+                    break;
+                case 0b00001101: // on battery + fault
+                    _eventOutputStatusChange[_eventBufferCursor] = 3;
+                    _eventBatteryStatusChange[_eventBufferCursor] = 4;
+                    break;
+                case 0b00001010: // battery low
+                    _eventOutputStatusChange[_eventBufferCursor] = 2;
+                    _eventBatteryStatusChange[_eventBufferCursor] = 3;
+                    monitorData.upsDiagBatteryStatus = 7;
+                    break;
+                case 0b00001111: // immediate shutoff
+                    _eventOutputStatusChange[_eventBufferCursor] = 3;
+                    _eventBatteryStatusChange[_eventBufferCursor] = 4;
+                    break;
+            }
+
+            if (_eventBufferCursor == 2)
+            {
+                if (_eventOutputStatusChange[0] == _eventOutputStatusChange[1] &&
+                    _eventOutputStatusChange[1] == _eventOutputStatusChange[2] &&
+                    monitorData.upsBasicOutputStatus != _eventOutputStatusChange[_eventBufferCursor])
+                {
+                    monitorData.upsBasicOutputStatus = _eventOutputStatusChange[_eventBufferCursor];
+                    systemEvent.upsOutputStateChange = true;
+                }
+                if (_eventBatteryStatusChange[0] == _eventBatteryStatusChange[1] &&
+                    _eventBatteryStatusChange[1] == _eventBatteryStatusChange[2] &&
+                    monitorData.upsBasicBatteryStatus != _eventBatteryStatusChange[_eventBufferCursor])
+                {
+                    monitorData.upsBasicBatteryStatus = _eventBatteryStatusChange[_eventBufferCursor];
+                    systemEvent.upsBatteryStatusChange = true;
+                }
+            }
+        }
+        break;
+
+        // AC MODE+OVERLOAD icons + BATTERY BAR + UNDERLINE
+        case 167:
+        {
+            uint8_t battery = data & 0b00000111;
+            uint8_t mode = data >> 3;
+            switch (battery)
+            {
+                case 0b00000111: _eventBatteryCapacityChange[_eventBufferCursor] = 100; break;
+                case 0b00000110: _eventBatteryCapacityChange[_eventBufferCursor] = 70; break;
+                case 0b00000100: _eventBatteryCapacityChange[_eventBufferCursor] = 40; break;
+                default:
+                case 0:          _eventBatteryCapacityChange[_eventBufferCursor] = 10; break;
+            }
+            switch (mode)
+            {
+                case 0b00001011: // AC mode
+                    if (monitorData.upsBasicOutputStatus == 3)
+                    {
+                        _eventOutputStatusChange[_eventBufferCursor] = 4;
+                    }
+                    break;
+                case 0b00001101:
+                case 0b00001111: // overload
+                    _eventOutputStatusChange[_eventBufferCursor] = 8;
+                    break;
+                default:
+                case 0b00001001:
+                    break;
+            }
+
+            if (_eventBufferCursor == 2)
+            {
+                if (_eventOutputStatusChange[0] == _eventOutputStatusChange[1] &&
+                    _eventOutputStatusChange[1] == _eventOutputStatusChange[2] &&
+                    monitorData.upsBasicOutputStatus != _eventOutputStatusChange[_eventBufferCursor])
+                {
+                    monitorData.upsBasicOutputStatus = _eventOutputStatusChange[_eventBufferCursor];
+                    systemEvent.upsOutputStateChange = true;
+                }
+                if (_eventBatteryCapacityChange[0] == _eventBatteryCapacityChange[1] &&
+                    _eventBatteryCapacityChange[1] == _eventBatteryCapacityChange[2] &&
+                    monitorData.upsAdvBatteryCapacity != _eventBatteryCapacityChange[_eventBufferCursor])
+                {
+                    monitorData.upsAdvBatteryCapacity = _eventBatteryCapacityChange[_eventBufferCursor];
+                    systemEvent.upsBatteryCapacityChange = true;
+                }
+            }
+            _eventBufferCursor = (_eventBufferCursor + 1) % 3;
+        }
+        break;
+
+        case 168:
+        default:
             break;
     }
-    return r;
 }
 
 /**
  * @brief Driver initializer
- *
- * @return esp_err_t
-*/
-esp_err_t upsDriverInit() {
-    esp_err_t e;
+ */
+esp_err_t upsDriverInit()
+{
     spiSlaveConfig.spics_io_num = PIN_MONITOR_SPICS;
     spiSlaveConfig.mode = MONSPI_SLAVE_MODE;
     spiSlaveConfig.post_setup_cb = upsSPISetupComplete;
     spiSlaveConfig.post_trans_cb = upsSPITransferComplete;
-    // see current driver settings
     spiSlaveConfig.queue_size = MONSPI_QUEUE_LENGTH;
-    // spiSlaveConfig.flags = SPI_SLAVE_RXBIT_LSBFIRST;
-    // spiBusConfig.flags = SPICOMMON_BUSFLAG_SLAVE | SPICOMMON_BUSFLAG_SCLK | SPICOMMON_BUSFLAG_MOSI;
+
     spiBusConfig.sclk_io_num = PIN_MONITOR_SPICLK;
     spiBusConfig.mosi_io_num = PIN_MONITOR_SPIMOSI;
     spiBusConfig.miso_io_num = -1;
-    spiBuffereClear();
+
+    spiBufferClear();
     spiTrans.rx_buffer = _rxBuffer;
     spiTrans.tx_buffer = NULL;
-    // length in bits
     spiTrans.length = MONSPI_RX_BUFFER_LENGTH * 8;
-    e = spi_slave_initialize(UPS_SPI_HOST, &spiBusConfig, &spiSlaveConfig, SPI_DMA_CH_AUTO);
-    return e;
+    _spiTransQueued = false;
+    return spi_slave_initialize(UPS_SPI_HOST, &spiBusConfig, &spiSlaveConfig, SPI_DMA_CH_AUTO);
 }
 
 /**
- * @brief Get the Current Battery Life Time value in seconds
- *        Since the battery might be replaced with a non standard one,
- *        we may not be able to evaluate the time using conventional
- *        method. The following calculations can be changed in order to
- *        match with your current situation.
- *        Here we also can aproximate the remaining time by using known estimated
- *        battery life time with 100% load, current load and the
- *        charge in percents.
+ * @brief Get the Current Battery Life Time value in seconds: t = (Ah * capacity%) / I_load * 0.80
+ *        Applies an 0.80 inverter efficiency / Peukert derating factor.
  *
- * @param currentOutputLoad
- * @param currentCapacity
- * @return uint32_t
-*/
-uint32_t upsDriverGetCurrentBatteryLifeTime(uint8_t currentOutputLoad, uint8_t currentCapacity) {
-    // (charge capacity) = I*t
-    float r = (BATTERY_RATED_CHARGE_CAPACITY_AH * (currentCapacity/100.0));
-    if(currentOutputLoad != 0) {
-        r *= (UPS_RATED_BATTERY_AMPS_MAX * (currentOutputLoad/100.0));
+ * @param currentOutputLoad Load percentage (0..100)
+ * @param currentCapacity Battery charge percentage (0..100)
+ * @return uint32_t Estimated runtime in seconds
+ */
+uint32_t upsDriverGetCurrentBatteryLifeTime(uint8_t currentOutputLoad, uint8_t currentCapacity)
+{
+    // Enforce a 10% floor on load current (idle inverter draw) to prevent division by zero
+    uint8_t effectiveLoad = (currentOutputLoad > 10) ? currentOutputLoad : 10;
+    float remainingAh = static_cast<float>(BATTERY_RATED_CHARGE_CAPACITY_AH) * (static_cast<float>(currentCapacity) / 100.0f);
+    float drawAmps = static_cast<float>(UPS_RATED_BATTERY_AMPS_MAX) * (static_cast<float>(effectiveLoad) / 100.0f);
+    if (drawAmps <= 0.0f)
+    {
+        return 0;
     }
-    r *= 3600;
-    return static_cast<uint32_t>(r);
+    float seconds = (remainingAh / drawAmps) * 3600.0f * 0.80f;
+    return static_cast<uint32_t>(seconds);
 }
 
 /**
- * @brief Callback called after the SPI registers are loaded with new data.
- *
- * @param trans
-*/
-void upsSPISetupComplete(spi_slave_transaction_t *trans) {
-    // do something
+ * @brief ISR callback after SPI registers are armed (placed in IRAM via header declaration)
+ */
+void upsSPISetupComplete(spi_slave_transaction_t *trans)
+{
+    (void)trans;
 }
 
 /**
- * @brief Callback called after a transaction is done.
- *
- * @param trans
-*/
-void upsSPITransferComplete(spi_slave_transaction_t *trans) {
-    uint8_t addr = 0;
-    uint8_t data = 0;
-    rx_value_t * rx = reinterpret_cast<rx_value_t *>(trans->rx_buffer);
-    // process only words, skip 7 bytes of header
-    if(trans->trans_len == 16) {
-        addr = *rx & 0xFF;
-        data = *rx >> 8;
-        // data reading consistancy control
-        if(addr == 160 && _lastAddress != 0) {
-            _lastAddress = 0;
-            goto vica_spi_transfer_complete_end;
-        } else if(addr == 170) {
-            _lastAddress = 0;
-        } else if((addr < 160 && addr > 170) || (addr != 160 && addr != (_lastAddress+1))) {
-            _lastAddress = 0;
-            goto vica_spi_transfer_complete_end;
-        } else
-            _lastAddress = addr;
-        // decode data
-        switch(addr) {
-            // 1st digit
-            case 160:
-                _inputVoltageTmp = lcdDigitToValue(data) * 100;
-                break;
-            // 2nd digit
-            case 161:
-                _inputVoltageTmp += lcdDigitToValue(data) * 10;
-                break;
-            // 3rd digit
-            case 162:
-                // this prevents wrong readings to be used when the
-                // rapid SPI data change occurs. sometimes 160 carries data 0
-                // or data doesn't read correctly
-                _inputVoltageTmp += lcdDigitToValue(data);
-                 // cheating here, the reason is the screwed UPS controller SPI implementation
-                if(_inputVoltageTmp >= UPS_RATED_LOW_INPUT_VOLTAGE_THRESHOLD) {
-                    _inputVoltageAvgSum += _inputVoltageTmp;
-                    monitorData.upsAdvInputLineVoltage = _inputVoltageAvgSum/_inputVoltageAvgCount;
-                    monitorData.upsHighPrecInputLineVoltage = monitorData.upsAdvInputLineVoltage * 10;
-                    _inputVoltageAvgCount++;
-                    if(_inputVoltageAvgCount > _voltageAvgCounterMax) {
-                        _inputVoltageAvgCount = 2;
-                        _inputVoltageAvgSum = monitorData.upsAdvInputLineVoltage;
-                    }
-                } else if(_inputVoltageTmp == 0) {
-                    monitorData.upsAdvInputLineVoltage = 0;
-                    monitorData.upsHighPrecInputLineVoltage = 0;
-                }
-                break;
-            // 1st digit
-            case 163:
-                _outputVoltageTmp = lcdDigitToValue(data) * 100;
-                break;
-            // 2nd digit
-            case 164:
-                    _outputVoltageTmp += lcdDigitToValue(data) * 10;
-                break;
-            // 3rd digit
-            case 165:
-                // this prevents wrong readings to be used when the
-                // rapid SPI data change occurs. sometimes 163 carries data 0
-                // or data doesn't read correctly, theoretically here
-                // should be used the UPS specific threshold value for output voltage
-                _outputVoltageTmp += lcdDigitToValue(data);
-                // cheating here, the reason is the screwed UPS controller SPI implementation
-                if(_outputVoltageTmp >= 90) {
-                    _outputVoltageAvgSum += _outputVoltageTmp;
-                    monitorData.upsAdvOutputVoltage = _outputVoltageAvgSum/_outputVoltageAvgCount;
-                    monitorData.upsHighPrecOutputVoltage = monitorData.upsAdvOutputVoltage * 10;
-                    _outputVoltageAvgCount++;
-                    if(_outputVoltageAvgCount > _voltageAvgCounterMax) {
-                        _outputVoltageAvgCount = 2;
-                        _outputVoltageAvgSum = monitorData.upsAdvOutputVoltage;
-                    }
-                } else if(_outputVoltageTmp == 0) {
-                    monitorData.upsAdvOutputVoltage = 0;
-                    monitorData.upsHighPrecOutputVoltage = 0;
-                }
-                break;
-            // BATT MODE+FAULT icons + LOAD BAR + LOW BATT + UNDERLINE
-            case 166:
-                {
-                    uint8_t load = data & 0b00000111;
-                    // BATT MODE, BATT MODE+LOW BATT, BATT MODE+FAULT, AC POWER (NO SYMBOL),
-                    // FAULT (IMMEDIATE POWER OFF), BATT MODE + LOW BATT + FAULT
-                    uint8_t mode = data >> 3;
-                    monitorData.upsDiagBatteryStatus = 3;
-                    switch(load) {
-                        case 0b00000111:
-                            monitorData.upsAdvOutputLoad = 100;
-                            break;
-                        case 0b00000110:
-                            monitorData.upsAdvOutputLoad = 70;
-                            break;
-                        case 0b00000100:
-                            monitorData.upsAdvOutputLoad = 40;
-                            break;
-                        default:
-                        case 0:
-                            monitorData.upsAdvOutputLoad = 10;
-                            break;
-                    }
-                    // average value
-                    _loadAvgSum += monitorData.upsAdvOutputLoad;
-                    monitorData.upsAdvOutputLoad = _loadAvgSum/_loadAvgCount;
-                    _loadAvgCount++;
-                    if(_loadAvgCount > _loadAvgCounterMax) {
-                        _loadAvgCount = 2;
-                        _loadAvgSum = monitorData.upsAdvOutputLoad;
-                    }
-                    switch(mode) {
-                        // normal operation
-                        default:
-                        case 0b00001000:
-                            _eventOutputStatusChange[_eventBufferCursor] = 2;
-                            _eventBatteryStatusChange[_eventBufferCursor] = 2;
-                            break;
-                        // on battery
-                        case 0b00001001:
-                            _eventOutputStatusChange[_eventBufferCursor] = 3;
-                            _eventBatteryStatusChange[_eventBufferCursor] = 2;
-                            break;
-                        // on battery + batterey low (!)
-                        case 0b00001011:
-                            _eventOutputStatusChange[_eventBufferCursor] = 3;
-                            _eventBatteryStatusChange[_eventBufferCursor] = 3;
-                            break;
-                        // on battery + fault
-                        case 0b00001101:
-                            _eventOutputStatusChange[_eventBufferCursor] = 3;
-                            _eventBatteryStatusChange[_eventBufferCursor] = 4;
-                            break;
-                        // battery low (hypothetical mode)
-                        case 0b00001010:
-                            _eventOutputStatusChange[_eventBufferCursor] = 2;
-                            _eventBatteryStatusChange[_eventBufferCursor] = 3;
-                            monitorData.upsDiagBatteryStatus = 7;
-                            break;
-                        // all at once (immediately shuts off)
-                        case 0b00001111:
-                            _eventOutputStatusChange[_eventBufferCursor] = 3;
-                            _eventBatteryStatusChange[_eventBufferCursor] = 4;
-                            break;
-                    }
-                    // events.
-                    if(_eventBufferCursor == 2) {
-                        // TODO: avoiding false-positives - check if received data values are consistent using hardcoded method
-                        if(_eventOutputStatusChange[0] == _eventOutputStatusChange[1]
-                            && _eventOutputStatusChange[1] == _eventOutputStatusChange[2]
-                                && monitorData.upsBasicOutputStatus != _eventOutputStatusChange[_eventBufferCursor]) {
-                            monitorData.upsBasicOutputStatus = _eventOutputStatusChange[_eventBufferCursor];
-                            systemEvent.upsOutputStateChange = true;
-                        }
-                        if(_eventBatteryStatusChange[0] == _eventBatteryStatusChange[1]
-                            && _eventBatteryStatusChange[1] == _eventBatteryStatusChange[2]
-                                && monitorData.upsBasicBatteryStatus != _eventBatteryStatusChange[_eventBufferCursor]) {
-                            monitorData.upsBasicBatteryStatus = _eventBatteryStatusChange[_eventBufferCursor];
-                            systemEvent.upsBatteryStatusChange = true;
-                        }
-                    }
-                }
-                break;
-            // AC MODE+OVERLOAD icons + BATTERY BAR + UNDERLINE
-            case 167:
-                {
-                    uint8_t battery = data & 0b00000111;
-                    // AC MODE, AC MODE + OVERLOAD, OVERLOAD
-                    uint8_t mode = data >> 3;
-                    switch(battery) {
-                        case 0b00000111:
-                            _eventBatteryCapacityChange[_eventBufferCursor] = 100;
-                            break;
-                        case 0b00000110:
-                            _eventBatteryCapacityChange[_eventBufferCursor] = 70;
-                            break;
-                        case 0b00000100:
-                            _eventBatteryCapacityChange[_eventBufferCursor] = 40;
-                            break;
-                        default:
-                        case 0:
-                            _eventBatteryCapacityChange[_eventBufferCursor] = 10;
-                            break;
-                    }
-                    switch(mode) {
-                        // AC mode (normal operation)
-                        case 0b00001011:
-                            if(monitorData.upsBasicOutputStatus == 3) {
-                                // probably low input voltage
-                                _eventOutputStatusChange[_eventBufferCursor] = 4;
-                            }
-                            break;
-                        // overload
-                        case 0b00001101:
-                        case 0b00001111:
-                            _eventOutputStatusChange[_eventBufferCursor] = 8;
-                            break;
-                        // looks like the battery mode
-                        default:
-                        case 0b00001001:
-                            // doing nothing
-                            break;
-                    }
-                    // events
-                    if(_eventBufferCursor == 2) {
-                        // avoiding false-positives
-                        if(_eventOutputStatusChange[0] == _eventOutputStatusChange[1]
-                            && _eventOutputStatusChange[1] == _eventOutputStatusChange[2]
-                                && monitorData.upsBasicOutputStatus != _eventOutputStatusChange[_eventBufferCursor]) {
-                            monitorData.upsBasicOutputStatus = _eventOutputStatusChange[_eventBufferCursor];
-                            systemEvent.upsOutputStateChange = true;
-                        }
-                        if(_eventBatteryCapacityChange[0] == _eventBatteryCapacityChange[1]
-                            && _eventBatteryCapacityChange[1] == _eventBatteryCapacityChange[2]
-                                && monitorData.upsAdvBatteryCapacity != _eventBatteryCapacityChange[_eventBufferCursor]) {
-                            monitorData.upsAdvBatteryCapacity = _eventBatteryCapacityChange[_eventBufferCursor];
-                            systemEvent.upsBatteryCapacityChange = true;
-                        }
-                    }
-                    _eventBufferCursor++;
-                    if(_eventBufferCursor == 3) {
-                        _eventBufferCursor = 0;
-                    }
-                }
-                break;
-            // IN/OUT AUXILIAR
-            case 168:
-                // skip this for now
-                break;
-            default:
-                // 169, 170 - aren't used
-                break;
+ * @brief ISR callback called after an SPI transaction finishes.
+ *        Placed in IRAM (via header declaration) and kept minimal: only captures 16-bit word into lock-free ring.
+ */
+void upsSPITransferComplete(spi_slave_transaction_t *trans)
+{
+    if (trans->trans_len == 16 && trans->rx_buffer != nullptr)
+    {
+        rx_value_t word = *reinterpret_cast<rx_value_t *>(trans->rx_buffer);
+        uint8_t nextHead = static_cast<uint8_t>((_spiRingHead + 1) % SPI_RING_SIZE);
+        if (nextHead != _spiRingTail)
+        {
+            _spiRing[_spiRingHead] = word;
+            _spiRingHead = nextHead;
         }
     }
-vica_spi_transfer_complete_end:
-    // the buffer'd be managed here
-    spiBuffereClear();
+    spiBufferClear();
 }
 
 /**
- * @brief Polling the SPI transmit queue
- *        using device specific configuration
- *
-*/
-void upsDriverLoop() {
-    spi_slave_transmit(UPS_SPI_HOST, &spiTrans, MONSPI_TICKS_TO_WAIT);
+ * @brief Non-blocking SPI slave queue/result poll and task-context frame decoder.
+ *        Uses spi_slave_queue_trans + spi_slave_get_trans_result so idle timeouts
+ *        never push duplicate spiTrans pointers into the DMA queue.
+ */
+void upsDriverLoop()
+{
+    if (!_spiTransQueued)
+    {
+        if (spi_slave_queue_trans(UPS_SPI_HOST, &spiTrans, 0) == ESP_OK)
+        {
+            _spiTransQueued = true;
+        }
+    }
+
+    if (_spiTransQueued)
+    {
+        spi_slave_transaction_t *retTrans = nullptr;
+        if (spi_slave_get_trans_result(UPS_SPI_HOST, &retTrans, MONSPI_TICKS_TO_WAIT) == ESP_OK)
+        {
+            _spiTransQueued = false;
+        }
+    }
+
+    while (_spiRingTail != _spiRingHead)
+    {
+        rx_value_t word = _spiRing[_spiRingTail];
+        _spiRingTail = static_cast<uint8_t>((_spiRingTail + 1) % SPI_RING_SIZE);
+        processSPIFrame(word);
+    }
 }
 
 /**
  * @brief Destructor
- *
-*/
-void upsDriverDeinit() {
+ */
+void upsDriverDeinit()
+{
+    _spiTransQueued = false;
     spi_slave_free(UPS_SPI_HOST);
 }

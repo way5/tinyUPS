@@ -1,237 +1,260 @@
 import './common.scss';
-//
-import './includes/i18n';
-// See: https://github.com/way5/ohSnap-tailwind
-import 'ohsnap-tailwind/ohsnap.scss';
-import { ohSnap, ohSnapX } from 'ohsnap-tailwind';
-//
+import { t, localizeDOM } from './includes/i18n';
+import { ohSnap, ohSnapX } from './includes/toast';
 import { $baseURL, $restURL } from './includes/url';
-//
-import './includes/settings';
+import { apiRequest, isNonEmptyResponse } from './includes/api';
+import { settings } from './includes/settings';
 
 const ohSnapConfig = {
     info: {
-        title: $.t('js.alertInfo'),
+        title: t('js.alertInfo'),
         styles: {
             bg: 'bg-green-500 dark:bg-green-600',
             border: 'border-green-700',
             icon: 'ohsnap-info bg-white dark:bg-white bg-[length:28px_28px] bg-no-repeat bg-center'
         },
-        duration: 7000,
-        container: 'body',
-        fadein: 500,
-        fadeout: 500
+        duration: 7000
     },
     warn: {
-        title: $.t('js.alertWarn'),
+        title: t('js.alertWarn'),
         styles: {
             bg: 'bg-yellow-500 dark:bg-yellow-600',
             border: 'border-yellow-700',
             icon: 'ohsnap-warn bg-white dark:bg-white bg-[length:28px_28px] bg-no-repeat bg-center'
         },
-        duration: 7000,
-        container: 'body',
-        fadein: 500,
-        fadeout: 500
+        duration: 7000
     },
     err: {
-        title: $.t('js.alertErr'),
+        title: t('js.alertErr'),
         styles: {
             bg: 'bg-red-500 dark:bg-red-700',
             border: 'border-red-700',
             icon: 'ohsnap-err bg-white dark:bg-white bg-[length:28px_28px] bg-no-repeat bg-center'
         },
-        duration: 7000,
-        container: 'body',
-        fadein: 500,
-        fadeout: 500
+        duration: 7000
     }
 };
 
-var tinyUPS = {
+const MAX_SURVEY_RETRIES = 10;
+
+const tinyUPS = {
     rebootCountdownIntl: 10000,
     err: ohSnapConfig.err,
     warn: ohSnapConfig.warn,
     info: ohSnapConfig.info,
-    uiVer: null,
-    fwVer: null,
+    // Versions injected at compile time via webpack.DefinePlugin (avoids bundling full JSON configs)
+    uiVer: typeof __UI_VER__ !== 'undefined' ? __UI_VER__ : '',
+    fwVer: typeof __FW_VER__ !== 'undefined' ? __FW_VER__ : '',
+    _surveyInFlight: false,
+    _surveyTimer: null,
+    _surveyAttempts: 0,
+    _countdownTimers: new WeakMap(),
+
     /**
-     * Doc-scope initializer. Called manually
+     * Document-scope initializer shared across all pages.
      */
     init: function () {
-        // this.displayMode();
-        $('#dmode').on('click', e => {
+        document.getElementById('dmode')?.addEventListener('click', e => {
             e.preventDefault();
             e.stopPropagation();
-            // this.displayMode(true);
-            $(e.target);
-            window.settings.displayMode(true);
+            settings.displayMode(true);
         });
-        // password unhide
-        $('button.showkey').on('click', function (e) {
-            e.preventDefault();
-            let s = $(this).parent().find('input[type]');
-            s.prop('type', s.prop('type') === 'text' ? 'password' : 'text');
-            if (s.prop('type') === 'text') {
-                $(this).addClass('active');
-            } else {
-                $(this).removeClass('active');
-            }
+
+        // Password visibility toggle
+        document.querySelectorAll('button.showkey').forEach(btn => {
+            btn.addEventListener('click', e => {
+                e.preventDefault();
+                const input = btn.parentElement?.querySelector('input');
+                if (!input) return;
+                const nextType = input.type === 'text' ? 'password' : 'text';
+                input.type = nextType;
+                btn.classList.toggle('active', nextType === 'text');
+            });
         });
-        // survey
-        $('#dosurvey').on('click', e => {
+
+        // Wi-Fi site survey button
+        document.getElementById('dosurvey')?.addEventListener('click', e => {
             e.preventDefault();
             this.getSurvey();
         });
-        var pkg = require('../../package.json');
-        this.uiVer = pkg.version;
-        pkg = null;
-        var pkg = require('../../configure.json');
-        this.fwVer = pkg.version;
-        pkg = null;
-        // footer
-        $('a[data-i18n="[title]gotoGithubLink"]').append(
-            new Date().getFullYear() + ' (fw: ' + this.fwVer + ' / ui: ' + this.uiVer + ')'
-        );
-        this.initPage();
-        // i18n
-        $('html').localize();
-    },
-    handleErrorResponse: function (o, ts, e) {
-        if (o.status === 401) {
-            window.location.reload();
-        } else {
-            console.error(ts + ': ' + o.responseText);
-            ohSnap($.t('js.errCommunication'), this.err);
+
+        // Footer version stamp
+        const ghLink = document.querySelector('a[data-i18n="[title]gotoGithubLink"]');
+        if (ghLink) {
+            ghLink.insertAdjacentText(
+                'beforeend',
+                `${new Date().getFullYear()} (fw: ${this.fwVer} / ui: ${this.uiVer})`
+            );
         }
+
+        if (typeof this.initPage === 'function') {
+            this.initPage();
+        }
+
+        localizeDOM(document);
     },
-    getSurvey: function () {
-        const self = this;
-        $.ajax({
-            url: $restURL.surveyUrl,
-            type: 'POST',
-            dataType: 'json',
-            success: r => {
-                // returned as an object, so the painful version of length
-                // create node
-                if (r.delay !== undefined) {
-                    let delay = parseInt(r.delay);
-                    console.log('scan delay detected: ', delay);
-                    ohSnap(
-                        delay > 0 ? $.t('js.scanRepeatIn', { ds: delay / 1000.0 }) : $.t('js.scanInProgress'),
-                        self.info
-                    );
-                    setTimeout(() => {
-                        self.getSurvey();
-                    }, delay);
-                } else if (r.length != 0) {
-                    const list = $('select[name="ssid"]');
-                    // get currently selected option value
-                    let currentSSID = list.val();
-                    let currentSSIDtext = '';
-                    let selectedOption = list[0].options[list[0].options.selectedIndex];
-                    if (selectedOption) {
-                        currentSSIDtext = selectedOption.text;
+
+    handleErrorResponse: function (err) {
+        if (err && err.status === 401) {
+            window.location.reload();
+            return;
+        }
+        if (err && err.name === 'AbortError') {
+            console.warn('Request timed out or aborted');
+        } else {
+            console.error(err);
+        }
+        ohSnap(t('js.errCommunication'), this.err);
+    },
+
+    cancelSurvey: function () {
+        if (this._surveyTimer) {
+            clearTimeout(this._surveyTimer);
+            this._surveyTimer = null;
+        }
+        this._surveyAttempts = 0;
+        this._surveyInFlight = false;
+    },
+
+    getSurvey: async function (isRetry = false) {
+        if (this._surveyInFlight) return;
+
+        if (!isRetry) {
+            this.cancelSurvey();
+        }
+        if (this._surveyAttempts >= MAX_SURVEY_RETRIES) {
+            this._surveyAttempts = 0;
+            ohSnap(t('js.errNoWiFiDetect'), this.warn);
+            return;
+        }
+
+        this._surveyInFlight = true;
+        this._surveyAttempts++;
+
+        try {
+            const r = await apiRequest($restURL.surveyUrl, { method: 'POST', timeout: 15000 });
+            if (r && r.delay !== undefined) {
+                const delay = Math.max(1000, parseInt(r.delay, 10) || 2000);
+                ohSnap(
+                    delay > 0 ? t('js.scanRepeatIn', { ds: delay / 1000.0 }) : t('js.scanInProgress'),
+                    this.info
+                );
+                this._surveyTimer = setTimeout(() => {
+                    this.getSurvey(true);
+                }, delay);
+            } else if (Array.isArray(r) && r.length > 0) {
+                this._surveyAttempts = 0;
+                const list = document.querySelector('select[name="ssid"]');
+                if (!list) return;
+
+                const currentSSID = list.value;
+                const selectedOpt = list.options[list.selectedIndex];
+                const currentSSIDtext = selectedOpt ? selectedOpt.textContent : '';
+                this.scanResult = r;
+                list.textContent = '';
+
+                const addListNode = (val, label) => {
+                    const node = document.createElement('option');
+                    node.value = val;
+                    // Use textContent instead of innerHTML so special characters in SSIDs cannot inject HTML
+                    node.textContent = label;
+                    list.appendChild(node);
+                };
+
+                const optionText = item => {
+                    let enc = 'TKIP';
+                    switch (item.e) {
+                        case 4: enc = 'CCMP'; break;
+                        case 5: enc = 'WEP'; break;
+                        case 7: enc = 'NONE'; break;
+                        case 8: enc = 'AUTO'; break;
                     }
-                    self.scanResult = r;
-                    list.html('');
-                    //
-                    const addListNode = (val, text) => {
-                        let node = document.createElement('option');
-                        node.value = val;
-                        node.innerHTML = text;
-                        list.append(node);
-                    };
-                    // option text feeder
-                    const optionText = r => {
-                        let enc = 'TKIP';
-                        switch (r.e) {
-                            case 4:
-                                enc = 'CCMP';
-                                break;
-                            case 5:
-                                enc = 'WEP';
-                                break;
-                            case 7:
-                                enc = 'NONE';
-                                break;
-                            case 8:
-                                enc = 'AUTO';
-                                break;
-                        }
-                        return r.s + ' (ENC: ' + enc + ' RSSI: ' + r.r + ')';
-                    };
-                    // append the default option
-                    if (currentSSID !== null && currentSSID !== undefined) {
-                        addListNode(currentSSID, currentSSIDtext);
-                    }
-                    // parse
-                    for (let i = 0; i < r.length; i++) {
-                        if (r[i].s === '' || r[i].s === null) continue;
-                        // if the default option exists in results
-                        if (r[i].s !== currentSSID) {
-                            addListNode(r[i].s, optionText(r[i]));
-                        } else {
-                            // if found same SSID as the currentSSID, then update text
-                            let k = list[0].options.selectedIndex;
-                            list[0].options[k].text = optionText(r[i]);
-                        }
-                    }
-                    ohSnap($.t('js.scanComplete'), self.info);
-                } else ohSnap($.t('js.errNoWiFiDetect'), self.err);
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
-            }
-        });
-    }, // getSurvey
-    showCountdownAt: function (whereTo, duration, thenDo = null, step = 1000) {
-        const el = $(whereTo);
-        if(el.length !== 0) {
-            let countdown = duration / step;
-            $(el).html(countdown);
-            setInterval(() => {
-                countdown -= 1;
-                if (countdown >= 0) {
-                    $(el).html(countdown);
-                    if (countdown === 0) {
-                        (thenDo !== null && typeof thenDo === 'function') && thenDo();
+                    return `${item.s} (ENC: ${enc} RSSI: ${item.r})`;
+                };
+
+                if (currentSSID) {
+                    addListNode(currentSSID, currentSSIDtext || currentSSID);
+                }
+
+                for (let i = 0; i < r.length; i++) {
+                    const item = r[i];
+                    if (!item || !item.s) continue;
+                    if (item.s !== currentSSID) {
+                        addListNode(item.s, optionText(item));
+                    } else if (list.selectedIndex >= 0) {
+                        list.options[list.selectedIndex].textContent = optionText(item);
                     }
                 }
-            }, step);
-        } else
-            console.warn(`no elements like: ${whereTo} for countdown couter`);
-    },  // showCountdownAt
-    doReboot: function (countdownEl, controlEl = null) {
-        const self = this;
-        if (controlEl !== null) {
-            $(controlEl).attr('disabled', 'disabled');
-            $(controlEl).addClass('disabled');
-        }
-        $.ajax({
-            url: $restURL.rebootURL,
-            dataType: 'json',
-            type: 'POST',
-            success: r => {
-                if (r.length != 0) {
-                    if (r.done === true) {
-                        ohSnap($.t('js.deviceIsRebooting'), self.info);
-                        self.showCountdownAt(countdownEl, self.rebootCountdownIntl, () => {
-                            window.location.reload();
-                        });
-                    }
-                    // else
-                    // console.log('wrong answer: ', r);
-                } else ohSnap($.t('js.errDoReboot'), self.err);
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
+                ohSnap(t('js.scanComplete'), this.info);
+            } else {
+                this._surveyAttempts = 0;
+                ohSnap(t('js.errNoWiFiDetect'), this.err);
             }
-        });
-    } // doReboot
+        } catch (err) {
+            this._surveyAttempts = 0;
+            this.handleErrorResponse(err);
+        } finally {
+            this._surveyInFlight = false;
+        }
+    },
+
+    /**
+     * Render a countdown in `whereTo` and invoke `thenDo` once at 0,
+     * properly clearing the interval on completion or re-invocation.
+     */
+    showCountdownAt: function (whereTo, duration, thenDo = null, step = 1000) {
+        const el = typeof whereTo === 'string' ? document.querySelector(whereTo) : whereTo;
+        if (!el) {
+            console.warn(`no elements like: ${whereTo} for countdown counter`);
+            return;
+        }
+
+        const prevTimer = this._countdownTimers.get(el);
+        if (prevTimer) {
+            clearInterval(prevTimer);
+        }
+
+        let countdown = Math.max(1, Math.round(duration / step));
+        el.textContent = String(countdown);
+
+        const timerId = setInterval(() => {
+            countdown -= 1;
+            if (countdown >= 0) {
+                el.textContent = String(countdown);
+            }
+            if (countdown <= 0) {
+                clearInterval(timerId);
+                this._countdownTimers.delete(el);
+                if (typeof thenDo === 'function') {
+                    thenDo();
+                }
+            }
+        }, step);
+
+        this._countdownTimers.set(el, timerId);
+    },
+
+    doReboot: async function (countdownEl, controlEl = null) {
+        if (controlEl) {
+            controlEl.setAttribute('disabled', 'disabled');
+            controlEl.classList.add('disabled');
+        }
+        try {
+            const r = await apiRequest($restURL.rebootURL, { method: 'POST' });
+            if (isNonEmptyResponse(r) && r.done === true) {
+                ohSnap(t('js.deviceIsRebooting'), this.info);
+                this.showCountdownAt(countdownEl, this.rebootCountdownIntl, () => {
+                    window.location.reload();
+                });
+            } else {
+                ohSnap(t('js.errDoReboot'), this.err);
+            }
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
+    }
 };
 
-window.$ = jQuery;
 window.tinyUPS = tinyUPS;
 
-export { tinyUPS, ohSnap, ohSnapX, $restURL, $baseURL };
+export { tinyUPS, ohSnap, ohSnapX, $restURL, $baseURL, t, apiRequest, isNonEmptyResponse, settings };

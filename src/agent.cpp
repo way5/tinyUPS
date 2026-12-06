@@ -83,28 +83,20 @@ static ValueCallback * cbEntAdvIdentFirmwRev;
 static ValueCallback * cbEntAdvTestLastDiagDate;
 static ValueCallback * cbEntDiagBatteryStatus;
 
-// Name
+// Static string getters — return static storage directly so StringCallback::buildTypeWithValue()
+// never leaks heap memory on repeated SNMP polls/walks.
 inline static char * getName() {
-    char * buffer;
-    _CHB(buffer, 24);
-    strcpy(buffer, sysName);
-    return buffer;
+    return const_cast<char *>(sysName);
 }
 
-// Decription
+// Description
 inline static char * getDescr() {
-    char * buffer;
-    _CHB(buffer, 32);
-    strcpy(buffer, sysDescr);
-    return buffer;
+    return const_cast<char *>(sysDescr);
 }
 
 // Vendor
 inline static char * getVendor() {
-    char * buffer;
-    _CHB(buffer, 24);
-    strcpy(buffer, sysName);
-    return buffer;
+    return const_cast<char *>(sysName);
 }
 
 // Uptime
@@ -132,24 +124,17 @@ inline static char * snmpGetIdentSerialNumber() {
 }
 
 inline static char * snmpGetIdentDateOfManufact() {
-    char * buffer;
-    _CHB(buffer, 24);
-    strcpy(buffer, IdentDateOfManufact);
-    return buffer;
+    return const_cast<char *>(IdentDateOfManufact);
 }
 
 inline static char * getAdvIdentFirmwareRevision() {
-    char * buffer;
-    _CHB(buffer, 24);
-    strcpy(buffer, IdentFirmwareRevision);
-    return buffer;
+    return const_cast<char *>(IdentFirmwareRevision);
 }
 
 inline static char * getAdvTestLastDiagnosticsDate() {
-    char * buffer;
-    _CHB(buffer, 24);
-    str2snmpdt(config.BatteryLastReplaceDate, buffer);
-    return buffer;
+    static char dateBuf[16] = {0};
+    str2snmpdt(config.BatteryLastReplaceDate, dateBuf);
+    return dateBuf;
 }
 
 inline static char * getBasicBatteryLastReplaceDate() {
@@ -337,7 +322,13 @@ inline static int getDiagBatteryStatus() {
  * @return status_t
 */
 status_t AgentClass::init() {
-    char *_oid;
+    // Guard against duplicate handler registration across Wi-Fi reconnects
+    if (systemEvent.isActiveSnmpAgent)
+    {
+        return OKAY;
+    }
+
+    char _oid[SNMP_BUFFER_SIZE] = {0};
     AgentClass::agents.push_back(this);
     if (!this->restartUDP())
     {
@@ -346,8 +337,6 @@ status_t AgentClass::init() {
 #endif
         return ERR;
     }
-
-    _CHB(_oid, SNMP_BUFFER_SIZE);
 
     // handlers RFC
     compileOID(oidSystem, oidName, _oid);
@@ -423,7 +412,7 @@ status_t AgentClass::init() {
     compileOID(oidEnterprise, upsHighPrecInputLineVoltage, _oid); // r / gauge
     cbEntHPrecInpLineVolt = addGaugeHandler(_oid, getHighPrecInputLineVoltage);
     // The maximum utility line voltage in tenths of VAC over the previous 1 minute period
-    compileOID(oidEnterprise, upsHighPrecInputLineVoltage, _oid); // r / gauge
+    compileOID(oidEnterprise, upsHighPrecInputMaxLineVoltage, _oid); // r / gauge
     cbEntHPrecInputMaxLineVolt = addGaugeHandler(_oid, getHighPrecInputMaxLineVoltage);
     // The minimum utility line voltage in tenths of VAC over the previous 1 minute period
     compileOID(oidEnterprise, upsHighPrecInputMinLineVoltage, _oid); // r / gauge
@@ -522,8 +511,6 @@ status_t AgentClass::init() {
     compileOID(oidEnterprise, upsDiagBatteryStatus, _oid); // r / string
     cbEntDiagBatteryStatus = addIntegerHandler(_oid, getDiagBatteryStatus);
 
-    _CHBD(_oid);
-
     // Ensure to sortHandlers after adding/removing
     // and OID callbacks - this makes snmpwalk work
     sortHandlers();
@@ -590,6 +577,7 @@ SNMP_ERROR_RESPONSE AgentClass::loop(){
         if(packetLength < 0 || packetLength > SNMP_MAX_PACKET_LENGTH) {
             __DF("(!) incoming packet too large: %d\n", packetLength);
             logsnmp.putts("(!) incoming packet too large: %d", packetLength);
+            snmpUDP.clear();
             return SNMP_REQUEST_TOO_LARGE;
         }
 
@@ -600,6 +588,7 @@ SNMP_ERROR_RESPONSE AgentClass::loop(){
         if(readBytes != packetLength){
             __DF("(!) packet length mismatch: expected: %d, actual: %d\n", packetLength, readBytes);
             logsnmp.putts("(!) packet length mismatch: expected: %d, actual: %d", packetLength, readBytes);
+            snmpUDP.clear();
             return SNMP_REQUEST_INVALID;
         }
 

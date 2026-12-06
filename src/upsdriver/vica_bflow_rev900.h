@@ -23,7 +23,8 @@
 #define PIN_MONITOR_SPICS                                   33
 // length of multiples of 4 bytes
 #define MONSPI_RX_BUFFER_LENGTH                             8
-#define MONSPI_TICKS_TO_WAIT                                0x80
+// Short wait so loopTask remains responsive even when the UPS SPI bus is idle
+#define MONSPI_TICKS_TO_WAIT                                pdMS_TO_TICKS(10)
 #define MONSPI_QUEUE_LENGTH                                 12
 /**< SPI mode (CPOL, CPHA) configuration:
     - 0: (0, 0)
@@ -40,7 +41,7 @@ esp_err_t upsDriverInit();
 void upsDriverDeinit();
 void upsDriverLoop();
 uint32_t upsDriverGetCurrentBatteryLifeTime(uint8_t currentOutputLoad, uint8_t currentCapacity);
-void upsSPISetupComplete(spi_slave_transaction_t *trans);
-void upsSPITransferComplete(spi_slave_transaction_t *trans);
+void IRAM_ATTR upsSPISetupComplete(spi_slave_transaction_t *trans);
+void IRAM_ATTR upsSPITransferComplete(spi_slave_transaction_t *trans);
 
-#endif                                  // VICA_B_FLOW_REVOLUTION_900VA_H
+#endif // VICA_B_FLOW_REVOLUTION_900VA_H

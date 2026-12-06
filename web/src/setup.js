@@ -1,104 +1,80 @@
-import './setup.scss';
-import { tinyUPS, ohSnap, ohSnapX, $restURL } from './common.js';
-// components
+import { tinyUPS, ohSnap, $restURL, t, apiRequest, isNonEmptyResponse } from './common.js';
 import Tooltip from './includes/tooltip.js';
 import Modal from './includes/modal.js';
 
-$.extend(tinyUPS, {
-    /**
-     * Setup page
-     */
+Object.assign(tinyUPS, {
     initPage: function () {
-        const self = this;
-        // reset button
-        $('button.reset-solo').on('click', e => {
-            self.doReboot('button.reset-solo', 'button.reset-solo');
-            $('button.reset-solo').attr('disabled', 'disabled');
+        const resetBtn = document.querySelector('button.reset-solo');
+        resetBtn?.addEventListener('click', () => {
+            this.doReboot(resetBtn, resetBtn);
         });
-        //
-        $.ajax({
-            url: $restURL.setupPageDataUrl,
-            dataType: 'json',
-            type: 'POST',
-            success: r => {
-                // create node
-                if (r.length != 0) {
-                    $('.ap-mac-address').html('MAC: ' + r.mac);
+
+        apiRequest($restURL.setupPageDataUrl, { method: 'POST' })
+            .then(r => {
+                if (isNonEmptyResponse(r) && r.mac) {
+                    const macEl = document.querySelector('.ap-mac-address');
+                    if (macEl) macEl.textContent = `MAC: ${r.mac}`;
                 } else {
-                    ohSnap($.t('setup.js.errNoInitReceived'), self.err);
+                    ohSnap(t('setup.js.errNoInitReceived'), this.err);
                 }
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
-            }
+            })
+            .catch(err => this.handleErrorResponse(err));
+
+        document.querySelector('select[name="ssid"]')?.addEventListener('change', () => {
+            document.querySelector('input[name="ssidkey"]')?.focus();
         });
-        // SSID selector
-        $('select[name="ssid"]').on('change', function (e) {
-            $('input[name="ssidkey"]').trigger('focus');
-        });
-        // Components
+
         Tooltip();
         Modal();
     },
-    /**
-     * Send setup form
-     */
-    doSetup: function () {
-        const self = this;
-        let form = $('form[name="setup"]');
-        /*
-        (?=.*[a-z]) must contain at least 1 lowercase alphabetical character
-        (?=.*[A-Z]) must contain at least 1 uppercase alphabetical character
-        (?=.*[0-9]) must contain at least 1 numeric character
-        (?=.*[!@#$%^&*])    must contain at least one special character
-        (?=.{6,})   must be 6 characters or longer
-        */
-        let loginFormat = new RegExp('^([a-z0-9]+)(?=.{2,})');
-        if (!loginFormat.test(form.find('[name="login"]').val())) {
-            ohSnap($.t('setup.js.infLoginAlert'), self.info);
+
+    doSetup: async function () {
+        const form = document.querySelector('form[name="setup"]');
+        if (!form) return;
+
+        const loginVal = form.querySelector('[name="login"]')?.value || '';
+        const passVal = form.querySelector('[name="pass"]')?.value || '';
+
+        const loginFormat = /^([a-z0-9]+)(?=.{2,})/;
+        if (!loginFormat.test(loginVal)) {
+            ohSnap(t('setup.js.infLoginAlert'), this.info);
             return;
         }
-        let passformat = new RegExp('^(((?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])))(?=.{6,})');
-        if (!passformat.test(form.find('[name="pass"]').val())) {
-            ohSnap($.t('setup.js.infPassAlert'), self.info);
+        const passFormat = /^(((?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])))(?=.{6,})/;
+        if (!passFormat.test(passVal)) {
+            ohSnap(t('setup.js.infPassAlert'), this.info);
             return;
         }
-        let formdata = form.serializeArray();
-        $.ajax({
-            url: $restURL.setupUrl,
-            dataType: 'json',
-            type: 'POST',
-            data: formdata,
-            success: r => {
-                if (r.setup === 'fail') {
-                    switch (r.err) {
-                        case 'sta':
-                            ohSnap($.t('setup.js.infNoWiFiConnect'), self.info);
-                            return;
-                        case 'data':
-                            ohSnap($.t('setup.js.infWrongParams'), self.info);
-                            return;
-                        default:
-                            break;
-                    }
-                } else if (r.setup === 'done') {
-                    $('#modal').addClass('show');
+
+        try {
+            const r = await apiRequest($restURL.setupUrl, {
+                method: 'POST',
+                body: form
+            });
+            if (r?.setup === 'fail') {
+                if (r.err === 'sta') {
+                    ohSnap(t('setup.js.infNoWiFiConnect'), this.info);
                     return;
                 }
-                ohSnap($.t('setup.js.errServerResponse'), self.err);
-            },
-            error: (o, ts, e) => {
-                this.handleErrorResponse(o, ts, e);
+                if (r.err === 'data') {
+                    ohSnap(t('setup.js.infWrongParams'), this.info);
+                    return;
+                }
+            } else if (r?.setup === 'done') {
+                document.getElementById('modal')?.classList.add('show');
+                return;
             }
-        });
+            ohSnap(t('setup.js.errServerResponse'), this.err);
+        } catch (err) {
+            this.handleErrorResponse(err);
+        }
     }
 });
 
-// document ready
-$(function () {
+document.addEventListener('DOMContentLoaded', () => {
     tinyUPS.init();
     tinyUPS.getSurvey();
-    $('form[name="setup"]').on('submit', function (e) {
+    document.querySelector('form[name="setup"]')?.addEventListener('submit', e => {
         e.preventDefault();
         tinyUPS.doSetup();
     });
