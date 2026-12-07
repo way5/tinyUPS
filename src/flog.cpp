@@ -247,8 +247,8 @@ size_t fLogClass::write(const char *str)
     size_t fs = 0;
     if (logRotate(fs) && this != &logsys)
     {
-        // Use non-blocking enqueue to avoid mutex nesting or recursion into logsys
-        logsys.enqueue("(i) logrotate: %s", this->_path);
+        // Use non-blocking timestamped enqueue to avoid mutex nesting or recursion into logsys
+        logsys.enqueuets("(i) logrotate: %s", this->_path);
     }
 
     if (_f)

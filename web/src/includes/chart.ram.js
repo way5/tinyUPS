@@ -6,6 +6,11 @@ const STORAGE_KEY = 'tups_live_ram';
 const PERSIST_MAX = 30;
 const PERSIST_TTL_MS = 900000; // 15 minutes
 
+const RAM_COLORS = {
+    light: ['rgba(0, 135, 22, 1)', 'rgba(2, 132, 199, 1)'],
+    dark: ['rgba(52, 211, 153, 1)', 'rgba(56, 189, 248, 1)']
+};
+
 export default class ramChart {
     constructor(selector) {
         this.maxLength = 1000;
@@ -14,16 +19,19 @@ export default class ramChart {
 
         this._restore();
 
+        const initialTheme = settings.get('theme', 'light') === 'dark' ? 'dark' : 'light';
+        const palette = RAM_COLORS[initialTheme];
+
         this.chart = new LineChart(selector, {
             height: 250,
             rangeMs: 300000,
             zoomable: true,
             yTitle: t('index.js.opchTitleRAM'),
             unit: ' KB',
-            theme: settings.get('theme', 'light'),
+            theme: initialTheme,
             series: [
-                { name: t('index.js.opchTotalRam'), color: 'rgba(0, 135, 22, 1)' },
-                { name: t('index.js.opchRAMmaxFreeBlk'), color: 'rgba(1, 168, 29, 1)' }
+                { name: t('index.js.opchTotalRam'), color: palette[0] },
+                { name: t('index.js.opchRAMmaxFreeBlk'), color: palette[1] }
             ]
         });
 
@@ -32,7 +40,9 @@ export default class ramChart {
         }
 
         document.addEventListener('themeChange', e => {
-            this.chart.setTheme(e.detail.theme);
+            const theme = e.detail.theme === 'dark' ? 'dark' : 'light';
+            this.chart.setSeriesColors(RAM_COLORS[theme]);
+            this.chart.setTheme(theme);
         });
     }
 

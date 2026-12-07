@@ -4,7 +4,7 @@
 # Project: tinyUPS                                                                  #
 # File Created: Thursday, 19th May 2022 3:13:05 am                                  #
 # Author: Sergey Ko                                                                 #
-# Last Modified: Tuesday, 17th June 2025 10:26:08 pm                                #
+# Last Modified: Sunday, 6th December 2026 12:40:45 am                              #
 # Modified By: Sergey Ko                                                            #
 # License: GPL-3.0 (https://www.gnu.org/licenses/gpl-3.0.txt)                       #
 #####################################################################################
@@ -50,9 +50,9 @@ status_t MonitorClass::init()
     if (e != ESP_OK)
     {
 #ifdef DEBUG
-        __DF("(!) spi init failed [%d]\n", e);
+        __DF("(!!) SPI init failed [%d]\n", e);
 #endif
-        logsys.putts("(!) spi init failed [%d]", e);
+        logsys.putts("(!!) SPI init failed [%d]", e);
         return ERR;
     }
     systemEvent.isActiveMonitor = true;
@@ -82,11 +82,15 @@ void MonitorClass::loop()
             monitorData.upsAdvBatteryTemperature = batTemp;
         }
 
-        // Write temperature sample every 5th minute
+        // Write temperature sample every 5th minute in a single FATFS write
         if (_update_cntr >= 5)
         {
-            logTempMon.putdts(monitorData.upsAdvSystemTemperature, true, false);
-            logTempMon.putdts(monitorData.upsAdvBatteryTemperature, false, true);
+            char ts[24] = {0};
+            ntp.timestampToString(ts);
+            logTempMon.put("%s;%.2f;%.2f",
+                           ts,
+                           monitorData.upsAdvSystemTemperature,
+                           monitorData.upsAdvBatteryTemperature);
             _update_cntr = 0;
         }
 #if DEBUG == 4
@@ -98,7 +102,7 @@ void MonitorClass::loop()
             if (!_fan_on)
             {
                 coolingSwitchOn();
-                logsys.putts("battery:%.2f°C, cooler: ON", monitorData.upsAdvBatteryTemperature);
+                logsys.putts("(i) battery: %.2f°C, cooler: ON", monitorData.upsAdvBatteryTemperature);
             }
         }
         else if (monitorData.upsAdvSystemTemperature >= config.deviceTempUT)
@@ -106,7 +110,7 @@ void MonitorClass::loop()
             if (!_fan_on)
             {
                 coolingSwitchOn();
-                logsys.putts("system:%.2f°C, cooler: ON", monitorData.upsAdvSystemTemperature);
+                logsys.putts("(i) system: %.2f°C, cooler: ON", monitorData.upsAdvSystemTemperature);
             }
         }
         else if (_fan_on)
@@ -115,7 +119,7 @@ void MonitorClass::loop()
                 monitorData.upsAdvSystemTemperature <= config.deviceTempLT)
             {
                 coolingSwitchOff();
-                logsys.putts("battery:%.2f°C, system:%.2f°C, cooler: OFF",
+                logsys.putts("(i) battery: %.2f°C, system: %.2f°C, cooler: OFF",
                              monitorData.upsAdvBatteryTemperature, monitorData.upsAdvSystemTemperature);
             }
         }
@@ -130,7 +134,10 @@ void MonitorClass::loop()
     // Persist UPS status transitions to system and telemetry logs
     if (systemEvent.upsBatteryCapacityChange)
     {
-        logsys.putts("(i) battery capacity: %d%%", monitorData.upsAdvBatteryCapacity);
+        const char *capFmt = (monitorData.upsAdvBatteryCapacity <= 20)
+                                 ? "(!) battery capacity: %d%%"
+                                 : "(i) battery capacity: %d%%";
+        logsys.putts(capFmt, monitorData.upsAdvBatteryCapacity);
 #ifdef DEBUG
         __DF("(i) battery capacity: %d%%\n", monitorData.upsAdvBatteryCapacity);
 #endif
@@ -138,30 +145,43 @@ void MonitorClass::loop()
     }
     if (systemEvent.upsBatteryStatusChange)
     {
-        logsys.putts("(i) battery status: %s (%d)",
+        const char *batSev = (monitorData.upsBasicBatteryStatus == 4)
+                                 ? "(!!)"
+                                 : (monitorData.upsBasicBatteryStatus == 3 ? "(!)" : "(i)");
+        logsys.putts("%s battery status: %s (%d)",
+                     batSev,
                      upsBatteryStatusCodeToString(monitorData.upsBasicBatteryStatus).c_str(),
                      monitorData.upsBasicBatteryStatus);
 #ifdef DEBUG
-        __DF("(i) battery status: %s (%d)\n",
+        __DF("%s battery status: %s (%d)\n",
+             batSev,
              upsBatteryStatusCodeToString(monitorData.upsBasicBatteryStatus).c_str(),
              monitorData.upsBasicBatteryStatus);
 #endif
-        logDataMon.putdts(monitorData.upsBasicBatteryStatus, true, false);
-        logDataMon.put("1");
+        char ts[24] = {0};
+        ntp.timestampToString(ts);
+        logDataMon.put("%s;%u;1", ts, static_cast<unsigned int>(monitorData.upsBasicBatteryStatus));
         systemEvent.upsBatteryStatusChange = false;
     }
     if (systemEvent.upsOutputStateChange)
     {
-        logsys.putts("(i) power status: %s (%d)",
+        uint8_t st = monitorData.upsBasicOutputStatus;
+        const char *outSev = (st == 7 || st == 10)
+                                 ? "(!!)"
+                                 : ((st == 2 || st == 13) ? "(i)" : "(!)");
+        logsys.putts("%s power status: %s (%d)",
+                     outSev,
                      upsOutputStatusCodeToString(monitorData.upsBasicOutputStatus).c_str(),
                      monitorData.upsBasicOutputStatus);
 #ifdef DEBUG
-        __DF("(i) power status: %s (%d)\n",
+        __DF("%s power status: %s (%d)\n",
+             outSev,
              upsOutputStatusCodeToString(monitorData.upsBasicOutputStatus).c_str(),
              monitorData.upsBasicOutputStatus);
 #endif
-        logDataMon.putdts(monitorData.upsBasicOutputStatus, true, false);
-        logDataMon.put("0");
+        char ts[24] = {0};
+        ntp.timestampToString(ts);
+        logDataMon.put("%s;%u;0", ts, static_cast<unsigned int>(monitorData.upsBasicOutputStatus));
         systemEvent.upsOutputStateChange = false;
     }
 }

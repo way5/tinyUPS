@@ -27,8 +27,10 @@ status_t NTPClientClass::loop()
         unsigned long nowMs = millis();
         unsigned long syncIntervalMs = static_cast<unsigned long>(config.ntpSyncInterval) * 1000UL;
 
-        // Run immediately on first connect, when requested via config update, or when interval elapses
-        if (_syncRequested || !_hasSyncedOnce || (nowMs - _last_update >= syncIntervalMs))
+        // Run immediately on first connect, when requested via config update, when interval elapses,
+        // or retry every 60s if the initial SNTP sync has not succeeded yet.
+        bool retryInitial = !_hasSyncedOnce && (_last_update == 0 || (nowMs - _last_update >= 60000UL));
+        if (_syncRequested || retryInitial || (_hasSyncedOnce && (nowMs - _last_update >= syncIntervalMs)))
         {
             _syncRequested = false;
             status_t s = forceUpdate();

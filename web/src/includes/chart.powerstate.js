@@ -10,7 +10,7 @@ const MONTH_KEYS = [
 ];
 
 const SEVERITY_RANGES = [
-    { min: 0, max: 0, key: 'index.js.severityNone', color: 'rgb(10, 117, 0)' },
+    { min: 0, max: 0, key: 'index.js.severityNone', color: 'rgb(21, 128, 61)' },
     { min: 1, max: 1, key: 'index.js.severityLow', color: 'rgb(197, 255, 38)' },
     { min: 2, max: 3, key: 'index.js.severityMedium', color: 'rgb(255, 169, 41)' },
     { min: 4, max: 9, key: 'index.js.severityHigh', color: 'rgb(255, 54, 36)' },
@@ -179,6 +179,11 @@ export default class powerStateChart {
         const grid = document.createElement('div');
         grid.className = 'tups-heatmap-grid';
 
+        const now = new Date();
+        const todayM = now.getMonth();
+        const todayD = now.getDate() - 1;
+        const subtleBorder = this.theme === 'dark' ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.08)';
+
         for (let m = 0; m < 12; m++) {
             const monthLabel = document.createElement('div');
             monthLabel.className = 'tups-heatmap-month';
@@ -201,8 +206,13 @@ export default class powerStateChart {
                 const cell = document.createElement('button');
                 cell.type = 'button';
                 cell.className = 'tups-heatmap-cell';
+                if (m === todayM && d === todayD) {
+                    cell.classList.add('is-today');
+                } else if (m > todayM || (m === todayM && d > todayD)) {
+                    cell.classList.add('is-future');
+                }
                 cell.style.backgroundColor = colorForCount(count);
-                cell.style.borderColor = chartTheme.gridBorderColor;
+                cell.style.borderColor = subtleBorder;
                 const fallbackLabel = `${t(MONTH_KEYS[m])} ${d + 1}`;
                 const info = cellData || { t: fallbackLabel, y: 0, e: [] };
                 cell.setAttribute('aria-label', info.t || fallbackLabel);

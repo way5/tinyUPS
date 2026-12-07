@@ -40,6 +40,9 @@ SNMP_ERROR_RESPONSE handlePacket(uint8_t* buffer, int packetLength, int* respons
     #ifdef DEBUG
         __DF("error code: %d when attempting to parse\n", parseResult);
     #endif
+        if (request.snmpVersion < SNMP_VERSION_MAX) {
+            logsnmp.putts("(!) invalid SNMP packet: parse error [%d]", parseResult);
+        }
         return SNMP_REQUEST_INVALID;
     }
 #if DEBUG == 5
@@ -83,8 +86,8 @@ SNMP_ERROR_RESPONSE handlePacket(uint8_t* buffer, int packetLength, int* respons
         break;
         case GetBulkRequestPDU:
             if(request.snmpVersion != SNMP_VERSION_2C) {
-                __DL("(i) received GetBulkRequest in SNMP_VERSION_1");
-                logsnmp.putts("(i) received GetBulkRequest in SNMP_VERSION_1");
+                __DL("(!) received GetBulkRequest in SNMP_VERSION_1");
+                logsnmp.putts("(!) received GetBulkRequest in SNMP_VERSION_1");
                 pass = false;
                 globalError = GEN_ERR;
             } else {
@@ -105,8 +108,9 @@ SNMP_ERROR_RESPONSE handlePacket(uint8_t* buffer, int packetLength, int* respons
         break;
         default:
         #ifdef DEBUG
-            __DF("(i) not sure what to do with SNMP PDU of type: %d\n", request.packetPDUType);
+            __DF("(!) not sure what to do with SNMP PDU of type: %d\n", request.packetPDUType);
         #endif
+            logsnmp.putts("(!) unsupported SNMP PDU type [%d]", request.packetPDUType);
             handleStatus = SNMP_UNKNOWN_PDU_OCCURRED;
             pass = false;
         break;

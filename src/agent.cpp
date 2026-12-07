@@ -329,14 +329,15 @@ status_t AgentClass::init() {
     }
 
     char _oid[SNMP_BUFFER_SIZE] = {0};
-    AgentClass::agents.push_back(this);
     if (!this->restartUDP())
     {
 #ifdef DEBUG
         __DL("(!) snmp udp failed");
 #endif
+        logsnmp.putts("(!!) SNMP UDP init failed (port %u)", config.snmpPort);
         return ERR;
     }
+    AgentClass::agents.push_back(this);
 
     // handlers RFC
     compileOID(oidSystem, oidName, _oid);
@@ -519,7 +520,7 @@ status_t AgentClass::init() {
 
     __DL("(i) snmp init done");
     // snmp inform #1
-    logsnmp.put("-- init at ports: %d / %d", config.snmpPort, config.snmpTrapPort);
+    logsnmp.put("-- init at ports: %d / %d --", config.snmpPort, config.snmpTrapPort);
 
     return OKAY;
 }
@@ -576,7 +577,7 @@ SNMP_ERROR_RESPONSE AgentClass::loop(){
     #endif
         if(packetLength < 0 || packetLength > SNMP_MAX_PACKET_LENGTH) {
             __DF("(!) incoming packet too large: %d\n", packetLength);
-            logsnmp.putts("(!) incoming packet too large: %d", packetLength);
+            logsnmp.putts("(!) incoming packet too large: %dB from %s", packetLength, snmpUDP.remoteIP().toString().c_str());
             snmpUDP.clear();
             return SNMP_REQUEST_TOO_LARGE;
         }
@@ -587,7 +588,7 @@ SNMP_ERROR_RESPONSE AgentClass::loop(){
         int readBytes = snmpUDP.read(_snmpPacketBuffeer, packetLength);
         if(readBytes != packetLength){
             __DF("(!) packet length mismatch: expected: %d, actual: %d\n", packetLength, readBytes);
-            logsnmp.putts("(!) packet length mismatch: expected: %d, actual: %d", packetLength, readBytes);
+            logsnmp.putts("(!) packet length mismatch: expected %dB, actual %dB from %s", packetLength, readBytes, snmpUDP.remoteIP().toString().c_str());
             snmpUDP.clear();
             return SNMP_REQUEST_INVALID;
         }

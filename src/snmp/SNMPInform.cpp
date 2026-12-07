@@ -22,8 +22,8 @@ queue_and_send_trap(std::list<struct InformItem *> &informList, SNMPTrap *trap, 
                     int retries, int delay_ms) {
     bool buildStatus = trap->buildForSending();
     if(!buildStatus) {
-        __DL("(!) couldn't build trap");
-        logsnmp.putts("(!) couldn't build trap");
+        __DL("(!) trap: failed to build packet");
+        logsnmp.putts("(!) trap: failed to build packet");
         return INVALID_SNMP_REQUEST_ID;
     };
 #ifdef DEBUG
@@ -93,6 +93,7 @@ void handle_inform_queue(std::list<struct InformItem *> &informList) {
             #if DEBUG == 5
                 __DF("no more retries for inform: %lu, removing\n", informItem->requestID);
             #endif
+                logsnmp.putts("(!) trap inform timeout for %s", informItem->ip.toString().c_str());
                 continue;
             }
             if(informItem->trap){

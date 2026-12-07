@@ -84,9 +84,20 @@ void serialLoop()
     {
         // can implement args here, split on space
         String buffer = Serial.readString();
+        buffer.trim();
+        if (buffer.length() == 0)
+            return;
 
         __DF("> cmd: %s\n\n", buffer.c_str());
-        logsys.putts("(i) serial cmd: %s", buffer.c_str());
+        if (buffer.startsWith("setapkey"))
+        {
+            // Never write cleartext Wi-Fi AP passphrase into persistent logs
+            logsys.putts("(i) serial cmd: setapkey ***");
+        }
+        else
+        {
+            logsys.putts("(i) serial cmd: %s", buffer.c_str());
+        }
 
         if (buffer.startsWith("?"))
         {

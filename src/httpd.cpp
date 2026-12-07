@@ -447,7 +447,7 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
 #if DEBUG == 3
         __DF("received update: %s\n", filename.c_str());
 #endif
-        logsys.enqueuets("received update: %s", filename.c_str());
+        logsys.enqueuets("(i) received update: %s", filename.c_str());
 
         systemEvent.updateInProgress = true;
 
@@ -480,6 +480,7 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
             size_t sketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
             if (!Update.begin(sketchSpace, U_FLASH))
             {
+                logsys.enqueuets("(!!) OTA init failed: %s", Update.errorString());
 #if DEBUG == 3
                 __DF("(!) firmware update init error: %s\n", Update.errorString());
 #endif
@@ -506,6 +507,7 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
     {
         if (Update.write(data, len) != len)
         {
+            logsys.enqueuets("(!!) OTA write error: %s", Update.errorString());
 #if DEBUG == 3
             __DF("(!) firmware write fatal error: %s\n", Update.errorString());
 #endif
@@ -520,6 +522,7 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
     }
     else
     {
+        logsys.enqueuets("(!!) OTA update error: %s", Update.errorString());
 #if DEBUG == 3
         __DF("(!) update error: %s\n", Update.errorString());
 #endif
@@ -543,6 +546,7 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
         }
         else
         {
+            logsys.enqueuets("(!!) OTA finalize failed: %s", Update.errorString());
 #if DEBUG == 3
             __DF("\n(!) unexpected termination on update: %s\n", Update.errorString());
 #endif
@@ -552,6 +556,10 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
 
 upgrade_fatal:
     updaterReset();
+    if (systemEvent.isActiveFilesystem)
+    {
+        systemEvent.updateInProgress = false;
+    }
     scheduleReboot(true);
 }
 
@@ -681,7 +689,14 @@ void httpdPostSetup(AsyncWebServerRequest *req)
         eemem.setSSIDKEY(ssidkey.c_str());
         eemem.setAdmLogin(login.c_str());
         eemem.setAdmPassw(pass.c_str());
-        eemem.commit();
+        if (eemem.commit())
+        {
+            logsys.enqueuets("(i) initial setup saved, SSID: %s", ssid.c_str());
+        }
+        else
+        {
+            logsys.enqueuets("(!) initial setup save failed");
+        }
 
         req->send(200, mimeAppJSON, "{\"setup\": \"done\"}");
         scheduleReboot();
@@ -931,7 +946,7 @@ void httpdPostSetConfigSystem(AsyncWebServerRequest *req)
     {
         res->print(",\"ssid\":false,\"ssidkey\":false");
     }
-    eemem.commit();
+    logsys.enqueuets(eemem.commit() ? "(i) system config updated" : "(!) system config save failed");
 
     res->print("}");
     req->send(res);
@@ -986,7 +1001,7 @@ void httpdPostSetConfigSNMP(AsyncWebServerRequest *req)
     {
         res->print(",\"snmpbatrpldt\":false");
     }
-    eemem.commit();
+    logsys.enqueuets(eemem.commit() ? "(i) SNMP config updated" : "(!) SNMP config save failed");
 
     res->print("}");
     req->send(res);
@@ -1044,7 +1059,7 @@ void httpdPostSetConfigSecurity(AsyncWebServerRequest *req)
         res->print(",\"apkey\":false");
     }
 
-    eemem.commit();
+    logsys.enqueuets(eemem.commit() ? "(i) security config updated" : "(!) security config save failed");
     res->print("}");
     req->send(res);
 }
@@ -1135,13 +1150,21 @@ void httpdPostGenSerial(AsyncWebServerRequest *req)
     res->printf(maskDeviceSerial, config.upsSerialNumber);
     req->send(res);
 
-    eemem.commit();
+    if (eemem.commit())
+    {
+        logsys.enqueuets("(i) serial number updated: %s", config.upsSerialNumber);
+    }
+    else
+    {
+        logsys.enqueuets("(!) serial number save failed");
+    }
 }
 
 void httpdPostReboot(AsyncWebServerRequest *req)
 {
     if (isAuthorized(req) || WiFi.getMode() == WIFI_MODE_APSTA)
     {
+        logsys.enqueuets("(i) reboot requested");
         req->send(200, mimeAppJSON, "{\"done\":true}");
         scheduleReboot();
     }
@@ -1182,7 +1205,7 @@ void httpdPostReset(AsyncWebServerRequest *req)
         httpdJsonErrResponse(req, "auth");
         return;
     }
-    logsys.enqueuets("(i) eemem erase started");
+    logsys.enqueuets("(!) NVS config erase started");
     eemem.restore();
     req->send(200, mimeAppJSON, "{\"done\":true}");
     scheduleReboot();

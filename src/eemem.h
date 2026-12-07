@@ -26,7 +26,7 @@ const char eepromFName[] = "eeprom";
 */
 class eeMemClass {
     public:
-        void init();
+        status_t init();
         bool commit();
         bool begin();
         void end();

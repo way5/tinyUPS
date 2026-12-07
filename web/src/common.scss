@@ -285,7 +285,7 @@ html {
         .tooltip {
             @apply px-3 py-1.5 z-[10000] max-w-[200px] w-max block break-words font-normal
             after:absolute after:block after:h-0 after:w-0 after:border-transparent after:z-[10000]
-            text-sm text-white bg-violet-400 rounded-sm shadow-lg dark:bg-base-400;
+            text-sm text-white bg-violet-400 rounded-sm shadow-lg dark:bg-base-200 dark:text-base-900;
         }
 
         .tooltip-button {
