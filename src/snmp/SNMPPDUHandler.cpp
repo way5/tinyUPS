@@ -87,6 +87,7 @@ bool handleSetRequestPDU(std::deque<ValueCallback *> &callbacks, std::deque<VarB
         if (!callback)
         {
             __DF("(!) no callback for: %s\n", requestVarBind.oid->string().c_str());
+            logsnmp.putts("(!) SET failed: unknown OID: %s", requestVarBind.oid->string().c_str());
             outResponseList.emplace_back(requestVarBind.oid, SNMP_ERROR_VERSION_CTRL_DEF(NOT_WRITABLE, snmpVersion, NO_SUCH_NAME));
             continue;
         }
@@ -96,6 +97,7 @@ bool handleSetRequestPDU(std::deque<ValueCallback *> &callbacks, std::deque<VarB
         if (callback->type != requestVarBind.type)
         {
             __DF("(!) callback type mismatch: %d\n", callback->type);
+            logsnmp.putts("(!) SET type mismatch for OID: %s", requestVarBind.oid->string().c_str());
             outResponseList.emplace_back(requestVarBind.oid, SNMP_ERROR_VERSION_CTRL_DEF(WRONG_TYPE, snmpVersion, BAD_VALUE));
             continue;
         }
@@ -103,6 +105,7 @@ bool handleSetRequestPDU(std::deque<ValueCallback *> &callbacks, std::deque<VarB
         if (!callback->isSettable)
         {
             __DL("(!) cannot set this object");
+            logsnmp.putts("(!) SET rejected (read-only) for OID: %s", requestVarBind.oid->string().c_str());
             outResponseList.emplace_back(requestVarBind.oid, SNMP_ERROR_VERSION_CTRL(READ_ONLY, snmpVersion));
             continue;
         }
@@ -111,7 +114,7 @@ bool handleSetRequestPDU(std::deque<ValueCallback *> &callbacks, std::deque<VarB
         if (setError != NO_ERROR)
         {
             __DF("(!) setting variable failed: %d\n", setError);
-            logsnmp.putts("(!) error: %d, setting variable failed for OID: %s", setError, requestVarBind.oid->string().c_str());
+            logsnmp.putts("(!) SET error [%d] for OID: %s", setError, requestVarBind.oid->string().c_str());
             outResponseList.emplace_back(callback->OID, SNMP_ERROR_VERSION_CTRL(setError, snmpVersion));
             continue;
         }
@@ -126,6 +129,7 @@ bool handleSetRequestPDU(std::deque<ValueCallback *> &callbacks, std::deque<VarB
             continue;
         }
 
+        logsnmp.putts("(i) SET success for OID: %s", callback->OID->string().c_str());
         outResponseList.emplace_back(callback->OID, value);
     }
     return true; // we didn't fail in our job

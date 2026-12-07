@@ -129,11 +129,19 @@ public:
         int length = packet->serialise(_snmpPacketBuffeer, SNMP_MAX_PACKET_LENGTH);
 
         if (length <= 0)
+        {
+            logsnmp.putts("(!) trap: failed to send packet to %s", ip.toString().c_str());
             return false;
+        }
 
         snmpTrapUDP.beginPacket(ip, config.snmpTrapPort);
         snmpTrapUDP.write(_snmpPacketBuffeer, length);
-        return snmpTrapUDP.endPacket();
+        if (!snmpTrapUDP.endPacket())
+        {
+            logsnmp.putts("(!) trap: failed to send packet to %s", ip.toString().c_str());
+            return false;
+        }
+        return true;
     }
 
 protected:

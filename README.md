@@ -17,7 +17,7 @@
 
 ## **+ DESCRIPTION**<a id="description"></a>
 
-**tinyUPS** extends the functionality of an Uninterruptible Power Supply (UPS) or power inverter with an onboard SNMP agent, active cooling control, telemetry logging, and a responsive Web Control Panel (CP). It is built for continuous 24/7 operation on ESP32-S2 with hardware Task Watchdog supervision, non-blocking FFat logging, and an ultra-lightweight zero-dependency Web UI. If you decide to modify your own UPS, you do so at your own risk.
+**tinyUPS** extends the functionality of an Uninterruptible Power Supply (UPS) or power inverter with an onboard SNMP agent, active cooling control, telemetry logging, and a responsive Web Control Panel (CP). It is built for continuous 24/7 operation on ESP32-S2 with hardware Task Watchdog supervision, non-blocking LittleFS logging, and an ultra-lightweight zero-dependency Web UI. If you decide to modify your own UPS, you do so at your own risk.
 
 <table cellpadding="0" cellspacing="0" width="100%">
 <tr style="border-bottom: 1px solid;">
@@ -121,6 +121,8 @@ platformio run -e esp32s2_lolin -t buildfs
 platformio run -e esp32s2_lolin -t upload -t uploadfs
 ```
 
+> **Note:** Upgrading from an older FFat-based release requires a one-time USB flash (`platformio run -e esp32s2_lolin -t upload -t uploadfs`) to write the updated `spiffs` LittleFS partition table (`partitions.csv`) and filesystem image.
+
 ## **+ BUILD**<a id="build"></a>
 
 ### - CONFIGURATION<a id="configuration"></a>
@@ -179,7 +181,7 @@ The Control Panel displays live UPS metrics, ESP32 heap health, interactive Canv
 
 ![tinyUPS dashboard charts](doc/i0.jpg)
 
-Firmware (`firmware.bin`) and Web UI filesystem (`filesystem.bin`) updates can be uploaded from **Configuration -> Update** (firmware uploads validate the ESP32 `0xE9` image header, and if FFat ever fails to mount, the device automatically starts a minimal recovery server at `/` for OTA restoration).
+Firmware (`firmware.bin`) and Web UI filesystem (`filesystem.bin`) updates can be uploaded from **Configuration -> Update** (firmware uploads validate the ESP32 `0xE9` image header, and if LittleFS ever fails to mount, the device automatically starts a minimal recovery server at `/` for OTA restoration).
 
 After initial setup, it is strongly recommended to change the default `AP key` and generate the `device serial number` under **Configuration -> Security** and **Configuration -> SNMP** respectively.
 

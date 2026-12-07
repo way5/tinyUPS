@@ -1,4 +1,5 @@
 import { lineChartLightColors, lineChartDarkColors } from './chart.theme';
+import { t } from './i18n';
 
 /**
  * Convert an `rgb(...)` or `rgba(...)` CSS color string to `rgba(..., alpha)`
@@ -31,8 +32,8 @@ export default class LineChart {
         this.zoomable = config.zoomable !== false;
         this.yTitle = config.yTitle || '';
         this.unit = config.unit || '';
-        this.emptyText = config.emptyText || 'No data yet';
-        this.resetZoomLabel = config.resetZoomLabel || 'Reset zoom';
+        this.emptyText = config.emptyText || t('js.chartHasNoData');
+        this.resetZoomLabel = config.resetZoomLabel || t('js.resetZoom');
         this.seriesMeta = Array.isArray(config.series) ? config.series : [];
         this.theme = config.theme === 'dark' ? 'dark' : 'light';
 
@@ -74,6 +75,8 @@ export default class LineChart {
 
         this.legendEl = document.createElement('div');
         this.legendEl.className = 'tups-chart-legend';
+        this.legendSwatches = [];
+        this.legendValues = [];
         this.seriesMeta.forEach((meta, idx) => {
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -82,12 +85,19 @@ export default class LineChart {
             const swatch = document.createElement('span');
             swatch.className = 'tups-chart-swatch';
             swatch.style.backgroundColor = meta.color;
+            this.legendSwatches.push(swatch);
 
             const label = document.createElement('span');
             label.textContent = meta.name;
 
+            const value = document.createElement('span');
+            value.className = 'tups-chart-legend-val';
+            value.textContent = '—';
+            this.legendValues.push(value);
+
             btn.appendChild(swatch);
             btn.appendChild(label);
+            btn.appendChild(value);
             btn.addEventListener('click', () => {
                 if (this.hiddenSeries.has(idx)) {
                     this.hiddenSeries.delete(idx);
@@ -242,6 +252,22 @@ export default class LineChart {
         this.draw();
     }
 
+    /**
+     * Update series stroke/swatch colors (e.g., for dark/light theme contrast) and redraw.
+     * @param {string[]} colors
+     */
+    setSeriesColors(colors) {
+        if (!Array.isArray(colors)) return;
+        colors.forEach((color, idx) => {
+            if (!color || !this.seriesMeta[idx]) return;
+            this.seriesMeta[idx].color = color;
+            if (this.legendSwatches?.[idx]) {
+                this.legendSwatches[idx].style.backgroundColor = color;
+            }
+        });
+        this.draw();
+    }
+
     setSeries(datasets) {
         this.seriesData = this.seriesMeta.map((_, idx) => {
             const raw = Array.isArray(datasets?.[idx]) ? datasets[idx] : [];
@@ -249,6 +275,18 @@ export default class LineChart {
                 .filter(pt => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y))
                 .slice()
                 .sort((a, b) => a.x - b.x);
+        });
+        // Reflect the most recent point value directly inside the legend
+        this.seriesData.forEach((pts, idx) => {
+            const valEl = this.legendValues?.[idx];
+            if (!valEl) return;
+            if (pts.length === 0) {
+                valEl.textContent = '—';
+                return;
+            }
+            const lastY = pts[pts.length - 1].y;
+            const formatted = Number.isInteger(lastY) ? String(lastY) : lastY.toFixed(1);
+            valEl.textContent = `${formatted}${this.unit || ''}`;
         });
         this.draw();
     }
@@ -316,20 +354,49 @@ export default class LineChart {
             });
         }
 
-        if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
-            minY = 0;
-            maxY = 100;
-        } else if (minY === maxY) {
-            const pad = Math.max(1, Math.abs(minY) * 0.1);
-            minY -= pad;
-            maxY += pad;
-        } else {
-            const pad = (maxY - minY) * 0.1;
-            minY -= pad;
-            maxY += pad;
-        }
+        const nice = this._niceAxisBounds(minY, maxY, 5);
+        this.yTickStep = nice.step;
 
-        return { minX, maxX, minY, maxY };
+        return { minX, maxX, minY: nice.minY, maxY: nice.maxY };
+    }
+
+    /**
+     * Compute clean human-readable Y-axis bounds aligned to a 5-interval step.
+     * @param {number} minVal
+     * @param {number} maxVal
+     * @param {number} tickCount
+     * @returns {{minY: number, maxY: number, step: number}}
+     */
+    _niceAxisBounds(minVal, maxVal, tickCount = 5) {
+        let lo = minVal;
+        let hi = maxVal;
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+            return { minY: 0, maxY: 100, step: 20 };
+        }
+        if (lo === hi) {
+            const pad = Math.max(1, Math.abs(lo) * 0.1);
+            lo -= pad;
+            hi += pad;
+        }
+        const steps = [1, 2, 2.5, 5, 10];
+        let rawStep = (hi - lo) / tickCount;
+        let mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+        let niceMin = 0;
+        let step = 1;
+        // Pick the smallest nice step whose 5 intervals span [lo, hi]
+        for (let attempt = 0; attempt < 8; attempt++) {
+            const norm = rawStep / mag;
+            const mult = steps.find(s => norm <= s) || 10;
+            step = mult * mag;
+            niceMin = Math.floor(lo / step) * step;
+            const niceMax = Math.ceil(hi / step) * step;
+            if (Math.round((niceMax - niceMin) / step) <= tickCount) {
+                return { minY: niceMin, maxY: niceMin + step * tickCount, step };
+            }
+            rawStep = step * 1.1;
+            mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+        }
+        return { minY: lo, maxY: hi, step: (hi - lo) / tickCount };
     }
 
     _formatXAxisLabel(ts, spanMs) {
@@ -406,7 +473,7 @@ export default class LineChart {
 
         const theme = this.theme === 'dark' ? lineChartDarkColors : lineChartLightColors;
         const padLeft = this.yTitle ? 58 : 44;
-        const padRight = 14;
+        const padRight = 26;
         const padTop = 14;
         const padBottom = 28;
         const plotW = Math.max(40, width - padLeft - padRight);
@@ -446,14 +513,22 @@ export default class LineChart {
             ctx.stroke();
 
             const val = maxY - (spanY / yTicks) * i;
+            const step = Number.isFinite(this.yTickStep) ? this.yTickStep : spanY / yTicks;
+            const yLabel =
+                Math.abs(val) < 1e-9
+                    ? '0'
+                    : step >= 1 && Math.abs(val - Math.round(val)) < 1e-6
+                      ? String(Math.round(val))
+                      : Math.abs(val) >= 100
+                        ? val.toFixed(0)
+                        : val.toFixed(1);
             ctx.fillStyle = theme.yaxis.labelColors;
             ctx.textAlign = 'right';
-            ctx.fillText(Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(1), padLeft - 6, py);
+            ctx.fillText(yLabel, padLeft - 6, py);
         }
 
         // Vertical grid & X-axis labels
         const xTicks = Math.max(2, Math.min(6, Math.floor(plotW / 110)));
-        ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         for (let i = 0; i <= xTicks; i++) {
             const px = Math.round(padLeft + (plotW / xTicks) * i) + 0.5;
@@ -465,7 +540,9 @@ export default class LineChart {
 
             const ts = minX + (spanX / xTicks) * i;
             ctx.fillStyle = theme.xaxis.labelColors;
-            ctx.fillText(this._formatXAxisLabel(ts, spanX), px, padTop + plotH + 6);
+            ctx.textAlign = i === 0 ? 'left' : i === xTicks ? 'right' : 'center';
+            const labelX = i === 0 ? padLeft : i === xTicks ? padLeft + plotW : px;
+            ctx.fillText(this._formatXAxisLabel(ts, spanX), labelX, padTop + plotH + 6);
         }
 
         // Axis borders

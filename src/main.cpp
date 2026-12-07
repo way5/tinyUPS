@@ -12,10 +12,11 @@
 */
 
 #include <sys/random.h>
+#include <esp_system.h>
 #include <esp_task_wdt.h>
 #include "helpers.h"
 #include "FS.h"
-#include "FFat.h"
+#include <LittleFS.h>
 #include "eemem.h"
 #include "httpd.h"
 #include "serial.h"
@@ -56,10 +57,12 @@ void systemReboot()
     {
         if (systemEvent.isActiveFilesystem)
         {
+            // Ensure queued OTA/shutdown events can drain to LittleFS even after an upgrade
+            systemEvent.updateInProgress = false;
             logsys.flushQueue();
             logsnmp.flushQueue();
             logsys.put("-- reboot --");
-            FFat.end();
+            LittleFS.end();
             systemEvent.isActiveFilesystem = false;
         }
         snmpagent.kill();
@@ -89,7 +92,7 @@ void scheduleReboot(bool now)
 /**
  * @brief Unified WiFi event handler (registered once in setup()).
  *        Runs inside ESP-IDF sys_evt task (small stack) — MUST NOT allocate heap
- *        or perform blocking FATFS I/O; uses stack buffers and logsys.enqueue().
+ *        or perform blocking LittleFS I/O; uses stack buffers and logsys.enqueuets().
  *
  * @param e
  */
@@ -109,7 +112,7 @@ void wifiEventHandler(arduino_event_t *e)
 #ifdef DEBUG
         __DF("(i) %s connected, %d total\n", b, WiFi.softAPgetStationNum());
 #endif
-        logsys.enqueue("(i) %s connected, %d total", b, WiFi.softAPgetStationNum());
+        logsys.enqueuets("(i) %s connected, %d total", b, WiFi.softAPgetStationNum());
     }
     else if (e->event_id == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED)
     {
@@ -123,7 +126,7 @@ void wifiEventHandler(arduino_event_t *e)
 #ifdef DEBUG
         __DF("(i) %s disconnected, %d left\n", b, WiFi.softAPgetStationNum());
 #endif
-        logsys.enqueue("%s disconnected, %d left", b, WiFi.softAPgetStationNum());
+        logsys.enqueuets("(i) %s disconnected, %d left", b, WiFi.softAPgetStationNum());
     }
     else if (e->event_id == ARDUINO_EVENT_WIFI_STA_GOT_IP)
     {
@@ -131,7 +134,7 @@ void wifiEventHandler(arduino_event_t *e)
 #ifdef DEBUG
         __DF("(i) connected to AP, IP: %s\n", WiFi.localIP().toString().c_str());
 #endif
-        logsys.enqueue("(i) connected to AP, IP: %s", WiFi.localIP().toString().c_str());
+        logsys.enqueuets("(i) connected to AP, IP: %s", WiFi.localIP().toString().c_str());
         systemEvent.wifiAPConnectSuccess = true;
         systemEvent.wifiIsInAPMode = false;
         _sta_retry_count = 0;
@@ -142,6 +145,11 @@ void wifiEventHandler(arduino_event_t *e)
 #ifdef DEBUG
         __DL("(i) disconnected from AP");
 #endif
+        // Log only an active-link drop so repeated reconnect retries do not flood logsys
+        if (systemEvent.wifiAPConnectSuccess)
+        {
+            logsys.enqueuets("(!) disconnected from AP");
+        }
         systemEvent.wifiAPConnectSuccess = false;
     }
 }
@@ -160,6 +168,7 @@ void setAP()
     WiFi.disconnect();
     WiFi.mode(WIFI_MODE_APSTA);
     WiFi.softAP(_ssid, config.apkey);
+    logsys.enqueuets("(i) AP started: %s", _ssid);
 #ifdef DEBUG
     __DL("(i) AP started");
 #endif
@@ -180,6 +189,7 @@ void setSTA()
     if (strlen(config.ssid) == 0)
     {
         __DL("(!) no ssid");
+        logsys.enqueuets("(!) STA init failed: empty SSID");
         return;
     }
     WiFi.softAPdisconnect(true);
@@ -206,10 +216,18 @@ static void wifiManageConnection()
 {
     if (systemEvent.wifiAPConnectSuccess)
     {
-        // Initialize SNMP agent once network IP is active
+        // Initialize SNMP agent once network IP is active (rate-limited if UDP bind fails)
         if (!systemEvent.isActiveSnmpAgent)
         {
-            snmpagent.init();
+            static unsigned long _lastSnmpInitRetry = 0;
+            if (_lastSnmpInitRetry == 0 || (millis() - _lastSnmpInitRetry >= 30000UL))
+            {
+                _lastSnmpInitRetry = millis();
+                if (snmpagent.init() == OKAY)
+                {
+                    _lastSnmpInitRetry = 0;
+                }
+            }
         }
         return;
     }
@@ -219,7 +237,7 @@ static void wifiManageConnection()
     if (systemEvent.wifiIsInAPMode && strlen(config.ssid) != 0 && WiFi.softAPgetStationNum() == 0 &&
         (_last_connection_update == 0 || (millis() - _last_connection_update >= 120000UL)))
     {
-        logsys.enqueue("(i) AP idle; retrying STA (%s)", config.ssid);
+        logsys.enqueuets("(i) AP idle; retrying STA (%s)", config.ssid);
         _sta_retry_count = 0;
         setSTA();
         return;
@@ -240,7 +258,7 @@ static void wifiManageConnection()
 #if ((WIFI_RECONNECT_METHOD == 1) || (WIFI_RECONNECT_METHOD == 2))
             if (_sta_retry_count >= 5)
             {
-                logsys.enqueue("(!) STA reconnect failed (%d tries), entering AP fallback", _sta_retry_count);
+                logsys.enqueuets("(!) STA reconnect failed (%d tries), entering AP fallback", _sta_retry_count);
                 _sta_retry_count = 0;
                 setAP();
                 return;
@@ -268,11 +286,11 @@ void setup()
         _wifi_events_registered = true;
     }
 
-    // Load NVS config early so AP/STA credentials are available even if FFat fails
-    eemem.init();
+    // Load NVS config early so AP/STA credentials are available even if LittleFS fails
+    status_t cfgStatus = eemem.init();
 
-    // Init FFat storage
-    bool fsReady = FFat.begin(false, "", 16U, "storage");
+    // Init LittleFS storage (formatOnFail = false so corrupted storage triggers safe OTA recovery)
+    bool fsReady = LittleFS.begin(false, "/littlefs", 16U, "spiffs");
     if (!fsReady)
     {
         __DL("(!) storage mount failed - entering safe recovery mode");
@@ -280,14 +298,14 @@ void setup()
     else
     {
 #if defined(DEBUG) && DEBUG != 6
-        unsigned int totalBytes = FFat.totalBytes();
-        unsigned int usedBytes = FFat.usedBytes();
+        unsigned int totalBytes = LittleFS.totalBytes();
+        unsigned int usedBytes = LittleFS.usedBytes();
         __DL("File system info:");
         __DF("  Total space:      %u byte\n", totalBytes);
         __DF("  Total space used: %u byte\n", usedBytes);
 #endif
-        if ((!FFat.exists(_logDirPath) && !FFat.mkdir(_logDirPath)) ||
-            (!FFat.exists(_dataDirPath) && !FFat.mkdir(_dataDirPath)))
+        if ((!LittleFS.exists(_logDirPath) && !LittleFS.mkdir(_logDirPath)) ||
+            (!LittleFS.exists(_dataDirPath) && !LittleFS.mkdir(_dataDirPath)))
         {
             __DL("(!) make log/data dir failed");
             fsReady = false;
@@ -302,6 +320,30 @@ void setup()
         logsnmp.touch();
         logTempMon.touch();
         logDataMon.touch();
+
+        if (cfgStatus == ERR)
+        {
+            logsys.putts("(!!) NVS config init failed");
+        }
+        else if (cfgStatus == NOT)
+        {
+            logsys.putts("(!) NVS config reset to defaults");
+        }
+
+        const char *resetReason = nullptr;
+        switch (esp_reset_reason())
+        {
+        case ESP_RST_PANIC:    resetReason = "panic"; break;
+        case ESP_RST_INT_WDT:  resetReason = "int WDT"; break;
+        case ESP_RST_TASK_WDT: resetReason = "task WDT"; break;
+        case ESP_RST_WDT:      resetReason = "WDT"; break;
+        case ESP_RST_BROWNOUT: resetReason = "brownout"; break;
+        default: break;
+        }
+        if (resetReason != nullptr)
+        {
+            logsys.putts("(!!) previous reset: %s", resetReason);
+        }
     }
 
     // Initialize UPS hardware monitor (fan control + SPI slave)
@@ -357,12 +399,22 @@ void loop()
             logsys.flushQueue();
             logsnmp.flushQueue();
 
-            if (ntp.loop() == OKAY)
+            static bool _ntpFailLogged = false;
+            status_t ntpStatus = ntp.loop();
+            if (ntpStatus == OKAY)
             {
-                logsys.putts("%s sync: tz(%i) dl(%i)", config.ntpServer, config.ntpTimeOffset, config.ntpDaylightOffset);
+                _ntpFailLogged = false;
+                logsys.putts("(i) %s sync: tz(%i) dl(%ld)", config.ntpServer, config.ntpTimeOffset,
+                             static_cast<long>(config.ntpDaylightOffset));
 #if defined(DEBUG) && DEBUG != 6
-                __DF("%s sync: tz(%i) dl(%ld)\n", config.ntpServer, config.ntpTimeOffset, config.ntpDaylightOffset);
+                __DF("(i) %s sync: tz(%i) dl(%ld)\n", config.ntpServer, config.ntpTimeOffset,
+                     static_cast<long>(config.ntpDaylightOffset));
 #endif
+            }
+            else if (ntpStatus == NTP_SYNC_ERR && !_ntpFailLogged)
+            {
+                _ntpFailLogged = true;
+                logsys.putts("(!) NTP sync failed (%s / %s)", config.ntpServer, config.ntpServerFB);
             }
         }
 

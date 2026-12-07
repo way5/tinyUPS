@@ -184,7 +184,7 @@ void fLogClass::enqueuets(const char *str, ...)
 }
 
 /**
- * @brief Drains queued async log entries into FATFS; called from loopTask
+ * @brief Drains queued async log entries into LittleFS; called from loopTask
  */
 void fLogClass::flushQueue()
 {
@@ -217,11 +217,11 @@ bool fLogClass::logRotate(size_t &fs)
         snprintf(bkp_path, sizeof(bkp_path), "%s.0", _path);
         this->close();
 
-        if (FFat.exists(bkp_path))
+        if (LittleFS.exists(bkp_path))
         {
-            FFat.remove(bkp_path);
+            LittleFS.remove(bkp_path);
         }
-        FFat.rename(_path, bkp_path);
+        LittleFS.rename(_path, bkp_path);
         fs = this->open();
         return true;
     }
@@ -247,8 +247,8 @@ size_t fLogClass::write(const char *str)
     size_t fs = 0;
     if (logRotate(fs) && this != &logsys)
     {
-        // Use non-blocking enqueue to avoid mutex nesting or recursion into logsys
-        logsys.enqueue("(i) logrotate: %s", this->_path);
+        // Use non-blocking timestamped enqueue to avoid mutex nesting or recursion into logsys
+        logsys.enqueuets("(i) logrotate: %s", this->_path);
     }
 
     if (_f)
@@ -272,7 +272,7 @@ size_t fLogClass::write(const char *str)
  */
 size_t fLogClass::open()
 {
-    _f = FFat.open(_path, FILE_APPEND);
+    _f = LittleFS.open(_path, FILE_APPEND);
     if (!_f)
         return 0;
     return _f.size();

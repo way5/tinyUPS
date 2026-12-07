@@ -39,7 +39,7 @@ bool eeMemClass::begin()
 {
     if (!pref.begin(eepromFName, false))
     {
-        __DL("(i) eemem init failed");
+        __DL("(!) eemem init failed");
         return false;
     }
     return true;
@@ -56,11 +56,12 @@ void eeMemClass::end()
 /**
  * @brief Load configuration from NVS or initialize defaults if empty / size-mismatched
  */
-void eeMemClass::init()
+status_t eeMemClass::init()
 {
     if (!begin())
-        return;
+        return ERR;
 
+    status_t res = OKAY;
     size_t cfgS = pref.getBytesLength(eepromFName);
     if (cfgS != sizeof(config))
     {
@@ -68,6 +69,7 @@ void eeMemClass::init()
         __DL("(!) eemem empty or size mismatch, writing defaults");
         pref.clear();
         pref.putBytes(eepromFName, &config, sizeof(config));
+        res = NOT;
     }
     else
     {
@@ -77,8 +79,13 @@ void eeMemClass::init()
         {
             memcpy(&config, &tmp, sizeof(config));
         }
+        else
+        {
+            res = ERR;
+        }
     }
     end();
+    return res;
 }
 
 /**

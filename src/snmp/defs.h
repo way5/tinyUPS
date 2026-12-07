@@ -128,7 +128,7 @@ inline std::string upsOutputStatusCodeToString(uint8_t &code) {
             str = "on smart boost";
             break;
         case 5:
-            str = "tiimed sleeping";
+            str = "timed sleeping";
             break;
         case 6:
             str = "software bypass";
@@ -158,7 +158,7 @@ inline std::string upsOutputStatusCodeToString(uint8_t &code) {
             str = "hot standby";
             break;
         case 15:
-            str = "onn battery test";
+            str = "on battery test";
             break;
     }
     return str;

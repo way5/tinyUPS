@@ -12,6 +12,7 @@ import ramChart from './includes/chart.ram.js';
 import tempTimelineChart from './includes/chart.temptimeline.js';
 import powerStateChart from './includes/chart.powerstate.js';
 import logArea, { containerScrollBottom } from './includes/log.area.js';
+import { LOG_VARIANTS } from './includes/log.highlighter.js';
 import Tooltip from './includes/tooltip.js';
 import Dropdown from './includes/dropdown.js';
 import Modal from './includes/modal.js';
@@ -35,7 +36,6 @@ Object.assign(tinyUPS, {
     refreshDashIntl: 15000,
     refreshtempChartIntl: 10000,
     resetCountdown: 15000,
-    updateCountdown: 10000,
     charts: {},
     _pollTimers: {},
     _pollActive: true,
@@ -224,29 +224,14 @@ Object.assign(tinyUPS, {
         });
 
         // OTA Firmware / Filesystem file inputs (guard against cancelled file picker)
-        const bindOtaInput = (name, wrongKey) => {
-            const input = document.querySelector(`input[name="${name}"]`);
-            input?.addEventListener('change', function (e) {
-                e.preventDefault();
-                if (!this.files || this.files.length === 0) return;
-                if (this.files[0].name !== this.accept) {
-                    ohSnap(t(wrongKey), self.warn);
-                    this.value = '';
-                    return;
-                }
-                self.killPollers();
-                self.sendUpdate(this);
-            });
-        };
-        bindOtaInput('firmware', 'index.js.updateWrongFirmware');
-        bindOtaInput('filesystem', 'index.js.updateWrongFilesystem');
+        this.initOtaInputs(() => self.killPollers());
 
         document.getElementById('genserial')?.addEventListener('click', e => {
             e.preventDefault();
             self.doGenerateSerial();
         });
 
-        // Auto-refresh logs toggle
+        // Auto-refresh logs toggle & log toolbar (view switcher, warn filter, copy)
         const logToggle = document.getElementById('log-aref-tg');
         logToggle?.addEventListener('change', () => {
             const enabled = logToggle.checked;
@@ -260,6 +245,59 @@ Object.assign(tinyUPS, {
         if (refreshLogsSettingValue === true) {
             this.setRefreshLogs(true);
         }
+
+        const savedVariant = window.settings.get('logVariant', 'terminal');
+        const activeVariant = LOG_VARIANTS.includes(savedVariant) ? savedVariant : 'terminal';
+        if (savedVariant !== activeVariant) {
+            window.settings.set('logVariant', activeVariant);
+        }
+        document.querySelectorAll('[data-log-variant-btn]').forEach(btn => {
+            const variant = btn.getAttribute('data-log-variant-btn');
+            btn.classList.toggle('is-active', variant === activeVariant);
+            btn.addEventListener('click', () => {
+                if (variant) self.setLogVariant(variant);
+            });
+        });
+
+        const logFilterBtn = document.getElementById('log-filter-warn');
+        const syncFilterBtn = filter => {
+            const isWarn = filter === 'warn';
+            logFilterBtn?.classList.toggle('is-active', isWarn);
+            logFilterBtn?.setAttribute('aria-pressed', isWarn ? 'true' : 'false');
+        };
+        syncFilterBtn(window.settings.get('logFilter', 'all'));
+        logFilterBtn?.addEventListener('click', () => {
+            const next = window.settings.get('logFilter', 'all') === 'warn' ? 'all' : 'warn';
+            window.settings.set('logFilter', next);
+            syncFilterBtn(next);
+            self.logsys?.setFilter(next);
+            self.logsnmp?.setFilter(next);
+        });
+
+        document.getElementById('log-copy-btn')?.addEventListener('click', () => {
+            const snmpActive = !document.getElementById('logsnmp')?.classList.contains('hidden');
+            const raw = snmpActive ? self.logsnmp?.getRawText() : self.logsys?.getRawText();
+            if (raw && raw.trim().length > 0) {
+                self.copyToClipboard(raw);
+            }
+        });
+
+        // Click-to-copy for network KPI values (IP, MAC)
+        document.querySelectorAll('.netwcard .copyable').forEach(el => {
+            const handleCopy = () => {
+                const val = el.textContent?.trim();
+                if (val && val !== '—') {
+                    self.copyToClipboard(val);
+                }
+            };
+            el.addEventListener('click', handleCopy);
+            el.addEventListener('keydown', e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleCopy();
+                }
+            });
+        });
 
         // Start visibility-aware dashboard & live telemetry pollers
         this.schedulePoller('dd', this.refreshDashIntl, () => self.getDashData());
@@ -292,12 +330,43 @@ Object.assign(tinyUPS, {
         }, 600);
     },
 
+    // _syncCoolingPill: function (isCooling) {
+    //     const pill = document.getElementById('cooling-state-pill');
+    //     if (!pill) return;
+    //     const on = Boolean(isCooling);
+    //     pill.textContent = on ? 'ON' : 'OFF';
+    //     pill.classList.toggle('is-on', on);
+    // },
+
+    copyToClipboard: async function (text) {
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+            }
+            ohSnap(t('js.copiedToClipboard'), this.info);
+        } catch (e) {
+            // Silently ignore clipboard denial
+        }
+    },
+
     toggleCooling: async function () {
         try {
             const r = await apiRequest($restURL.toggleCoolingUrl, { method: 'POST' });
             if (r?.isclng === true) {
+                // this._syncCoolingPill(true);
                 ohSnap(t('index.js.coolerIsOn'), this.info);
             } else if (r?.isclng === false) {
+                // this._syncCoolingPill(false);
                 ohSnap(t('index.js.coolerIsOff'), this.info);
             } else {
                 ohSnap(t('index.js.failedCoolerOnOff'), this.err);
@@ -505,6 +574,15 @@ Object.assign(tinyUPS, {
         }
     },
 
+    setLogVariant: function (variant) {
+        window.settings?.set('logVariant', variant);
+        this.logsys?.setVariant(variant);
+        this.logsnmp?.setVariant(variant);
+        document.querySelectorAll('[data-log-variant-btn]').forEach(btn => {
+            btn.classList.toggle('is-active', btn.getAttribute('data-log-variant-btn') === variant);
+        });
+    },
+
     initSidebar: function () {
         const navLinks = document.querySelectorAll('.sidebar li.item > a');
         navLinks.forEach(link => {
@@ -603,13 +681,18 @@ Object.assign(tinyUPS, {
 
         const outstEl = sc?.querySelector('.outst');
         if (outstEl) {
-            outstEl.classList.toggle('animate-pulse', d.outst !== 2);
-            outstEl.classList.toggle('animate-delay-700', d.outst !== 2);
+            const isOnline = d.outst === 2;
+            outstEl.classList.add('status-pill');
+            outstEl.classList.toggle('is-online', isOnline);
+            outstEl.classList.toggle('is-alert', !isOnline);
+            outstEl.classList.toggle('animate-pulse', !isOnline);
+            outstEl.classList.toggle('animate-delay-700', !isOnline);
         }
 
         // Battery card
         setText(bt, '.battcap', `${d.battcap}%`);
         setText(bt, '.batchd', lchd && !Number.isNaN(lchd.getTime()) ? lchd.toLocaleDateString() : '—');
+        // this._syncCoolingPill(d.isclng);
         const fanEl = document.getElementById('fan748');
         if (fanEl) {
             fanEl.setAttribute(
@@ -774,32 +857,6 @@ Object.assign(tinyUPS, {
 
     setSecCfg: function () {
         return this.submitConfigForm('confsec', $restURL.secSetCfgUrl);
-    },
-
-    sendUpdate: async function (el) {
-        if (!el?.files?.[0]) return;
-        const loader = document.getElementById('modal-loader');
-        loader?.classList.add('show');
-
-        const formData = new FormData();
-        formData.append(el.name, el.files[0]);
-
-        try {
-            await apiRequest($restURL.updateUrl, {
-                method: 'POST',
-                body: formData,
-                timeout: 120000
-            });
-            ohSnap(t('js.updateSuccessful'), this.info);
-            this.showCountdownAt('#cntr835', this.updateCountdown, () => {
-                window.location.reload();
-            });
-        } catch (_) {
-            ohSnap('Update error', this.warn);
-            loader?.classList.remove('show');
-        } finally {
-            el.value = '';
-        }
     }
 });
 

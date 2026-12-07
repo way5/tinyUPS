@@ -136,7 +136,7 @@
                                 :<span class="outload"></span>
                             </div>
                             <div class="param" data-i18n="[prepend]index.freeRam">
-                                :<span><span class="ram"></span> kb</span>
+                                :<span><span class="ram"></span> KB</span>
                             </div>
                             <div class="param" data-i18n="[prepend]index.uptime">:<span class="uptm"></span></div>
                             <div class="param" data-i18n="[prepend]index.batteryStatus">
@@ -185,9 +185,11 @@
                             <div class="param" data-i18n="[prepend]index.accessPoint">
                                 :<span class="ap"></span>
                             </div>
-                            <div class="param" data-i18n="[prepend]index.deviceIP">:<span class="ip"></span></div>
+                            <div class="param" data-i18n="[prepend]index.deviceIP">:<span class="ip copyable"
+                                    role="button" tabindex="0"></span></div>
                             <div class="param" data-i18n="[prepend]index.gateway">:<span class="gw"></span></div>
-                            <div class="param" data-i18n="[prepend]index.deviceMAC">:<span class="mac"></span></div>
+                            <div class="param" data-i18n="[prepend]index.deviceMAC">:<span class="mac copyable"
+                                    role="button" tabindex="0"></span></div>
                             <div class="param" data-i18n="[prepend]index.subnetMask">:<span class="sm"></span></div>
                             <div class="param" data-i18n="[prepend]index.date">:<span class="ctime"></span></div>
                         </div>
@@ -220,6 +222,7 @@
                             </button>
                             <ul class="dropdown-menu peer-[.show]:block servicemenu-container hidden">
                                 <li class="cooler-switch-onoff group" data-i18n="[append]index.toggleCooling">
+                                    <!-- <span id="cooling-state-pill" class="cooling-pill">OFF</span> -->
                                     <!-- <i class="ti ti-car-fan"></i> -->
                                     <svg xmlns="http://www.w3.org/2000/svg"
                                         class="icon dark:group-hover:stroke-white group-hover:stroke-violet-600"
@@ -369,7 +372,7 @@
                 </div>
                 <div class="card col-span-full">
                     <div class="title">
-                        <div data-i18n="[append]index.titleLogs">
+                        <div data-i18n="[append]index.log.title">
                             <svg xmlns="http://www.w3.org/2000/svg" class="inline icon w-5 h-5 mr-2" viewBox="0 0 24 24"
                                 fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                                 stroke-linejoin="round"
@@ -385,13 +388,77 @@
                                 <path d="M8 15h3" />
                             </svg>
                         </div>
-                        <label for="log-aref-tg" class="toggle-btn-wrapper">
-                            <input type="checkbox" id="log-aref-tg" class="sr-only peer" />
-                            <div
-                                class="toggle-btn-sw peer peer-checked:bg-green-300 dark:peer-checked:bg-green-500 peer-checked:after:translate-x-4 dark:peer-checked:after:border-gray-300 peer-checked:after:border-gray-700 peer-focus:outline-none">
+                        <div class="log-toolbar">
+                            <div class="log-variant-group" role="group" aria-label="Log view">
+                                <button type="button" class="log-seg-btn" data-log-variant-btn="terminal"
+                                    data-tooltip="index.log.console" data-tooltip-placement="top">
+                                    <svg xmlns="http://www.w3.org/2000/svg"
+                                        class="w-4 h-4 stroke-current" viewBox="0 0 24 24" fill="none"
+                                        stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                        stroke-linejoin="round">
+                                        <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                                        <path d="M7 20v-12a4 4 0 0 1 4 -4h2a4 4 0 0 1 4 4v12" />
+                                        <path d="M7 13l10 0" />
+                                    </svg>
+                                </button>
+                                <!-- Disabled for now; may be used in the future
+                                <button type="button" class="log-seg-btn" data-log-variant-btn="structured" data-i18n="index.log.cards"></button>
+                                -->
+                                <button type="button" class="log-seg-btn" data-log-variant-btn="compact"
+                                    data-tooltip="index.log.compact" data-tooltip-placement="top">
+                                    <svg xmlns="http://www.w3.org/2000/svg"
+                                        class="w-4 h-4 stroke-current" viewBox="0 0 24 24" fill="none"
+                                        stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                        stroke-linejoin="round">
+                                        <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                                        <path d="M10 16v-6a2 2 0 1 1 4 0v6" />
+                                        <path d="M10 13h4" />
+                                    </svg>
+                                </button>
+                                <button type="button" id="log-filter-warn" class="log-seg-btn mx-3" aria-pressed="false"
+                                    data-tooltip="index.log.filterWarn" data-tooltip-placement="top">
+                                    <svg xmlns="http://www.w3.org/2000/svg"
+                                        class="w-4 h-4 stroke-current" viewBox="0 0 24 24" fill="none"
+                                        stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                        stroke-linejoin="round">
+                                        <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                                        <path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" />
+                                        <path d="M12 20l7 -12h-14l7 12" />
+                                    </svg>
+                                </button>
+                                <button type="button" id="log-copy-btn" class="log-seg-btn"
+                                    data-tooltip="index.log.copyTooltip" data-tooltip-placement="top">
+                                    <svg xmlns="http://www.w3.org/2000/svg"
+                                        class="w-4 h-4 stroke-current" viewBox="0 0 24 24" fill="none"
+                                        stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                        stroke-linejoin="round">
+                                        <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                                        <path
+                                            d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666" />
+                                        <path
+                                            d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" />
+                                    </svg>
+                                </button>
                             </div>
-                            <span class="toggle-btn-label" data-i18n="index.autorefresh"></span>
-                        </label>
+                            <label for="log-aref-tg" class="toggle-btn-wrapper" data-tooltip="index.log.autorefresh"
+                                data-tooltip-placement="top" aria-label="Autorefresh">
+                                <input type="checkbox" id="log-aref-tg" class="sr-only peer" />
+                                <div class="toggle-btn-sw peer">
+                                    <span class="toggle-slot-off" aria-hidden="true">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-current"></span>
+                                    </span>
+                                    <span class="toggle-slot-on" aria-hidden="true">
+                                        <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 stroke-current"
+                                            viewBox="0 0 24 24" stroke-width="2" fill="none" stroke-linecap="round"
+                                            stroke-linejoin="round">
+                                            <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+                                            <path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" />
+                                            <path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />
+                                        </svg>
+                                    </span>
+                                </div>
+                            </label>
+                        </div>
                     </div>
                     <div>
                         <div id="logsys" class="logarea" data-url="/logsys" data-name="system log">
@@ -414,7 +481,7 @@
                                         <path
                                             d="M12 8h0l4.524 -3.77a.9 .9 0 0 1 1.476 .692v12.156a.9 .9 0 0 1 -1.476 .692l-4.524 -3.77h-8a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h8" />
                                     </svg>
-                                    <span data-i18n="index.systemLogTab"></span>
+                                    <span data-i18n="index.log.systemTab"></span>
                                 </a>
                             </div>
                             <div class="nav">
@@ -427,7 +494,7 @@
                                         <path stroke="none" d="M0 0h24v24H0z" fill="none" />
                                         <path d="M5 14h14l-4.5 -4.5l4.5 -4.5h-14v16" />
                                     </svg>
-                                    <span data-i18n="index.snmpLogTab"></span>
+                                    <span data-i18n="index.log.snmpTab"></span>
                                 </a>
                             </div>
                         </div>

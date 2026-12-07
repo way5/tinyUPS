@@ -23,13 +23,13 @@
 #include "ntpc.h"
 #include "eemem.h"
 #include "FS.h"
-#include "FFat.h"
+#include <LittleFS.h>
 
 const char CHAR_SPRT[] = ": ";
 const char CHAR_NL[] = "\n";
 
 // Fixed-size entry used by the deferred non-blocking log queue so async tasks
-// (AsyncTCP, WiFi sys_evt) never touch FFat or block on mutex/flash writes.
+// (AsyncTCP, WiFi sys_evt) never touch LittleFS or block on mutex/flash writes.
 struct log_queue_item_t
 {
     char msg[192];

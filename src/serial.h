@@ -17,7 +17,7 @@
 
 #include "helpers.h"
 #include "FS.h"
-#include "FFat.h"
+#include <LittleFS.h>
 #include "eemem.h"
 #include "ntpc.h"
 #include "monitor.h"
@@ -84,9 +84,20 @@ void serialLoop()
     {
         // can implement args here, split on space
         String buffer = Serial.readString();
+        buffer.trim();
+        if (buffer.length() == 0)
+            return;
 
         __DF("> cmd: %s\n\n", buffer.c_str());
-        logsys.putts("(i) serial cmd: %s", buffer.c_str());
+        if (buffer.startsWith("setapkey"))
+        {
+            // Never write cleartext Wi-Fi AP passphrase into persistent logs
+            logsys.putts("(i) serial cmd: setapkey ***");
+        }
+        else
+        {
+            logsys.putts("(i) serial cmd: %s", buffer.c_str());
+        }
 
         if (buffer.startsWith("?"))
         {
@@ -138,7 +149,7 @@ void serialLoop()
         }
         else if (buffer.startsWith("formatfs"))
         {
-            if (!FFat.format(false, (char *)("storage")))
+            if (!LittleFS.format())
                 __DL("(!) error storage format");
             else
                 __DL("\n  format done\n");
@@ -146,7 +157,7 @@ void serialLoop()
         else if (buffer.startsWith("printfs"))
         {
             uint16_t total = 0;
-            fs::File dir = FFat.open("/");
+            fs::File dir = LittleFS.open("/");
             printRoot(dir, total, 1);
             dir.close();
             if (total == 0)
