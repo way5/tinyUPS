@@ -17,7 +17,7 @@
 
 #include "helpers.h"
 #include "FS.h"
-#include "FFat.h"
+#include <LittleFS.h>
 #include "eemem.h"
 #include "ntpc.h"
 #include "monitor.h"
@@ -149,7 +149,7 @@ void serialLoop()
         }
         else if (buffer.startsWith("formatfs"))
         {
-            if (!FFat.format(false, (char *)("storage")))
+            if (!LittleFS.format())
                 __DL("(!) error storage format");
             else
                 __DL("\n  format done\n");
@@ -157,7 +157,7 @@ void serialLoop()
         else if (buffer.startsWith("printfs"))
         {
             uint16_t total = 0;
-            fs::File dir = FFat.open("/");
+            fs::File dir = LittleFS.open("/");
             printRoot(dir, total, 1);
             dir.close();
             if (total == 0)

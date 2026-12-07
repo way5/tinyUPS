@@ -97,7 +97,7 @@ void httpdInit()
 }
 
 /**
- * @brief Minimal inline recovery web server started when FFat fails to mount,
+ * @brief Minimal inline recovery web server started when LittleFS fails to mount,
  *        keeping firmware & filesystem OTA recovery reachable instead of bricking.
  */
 void httpdInitSafeMode()
@@ -222,13 +222,13 @@ void httpdRespond(AsyncWebServerRequest *req, const char *file, const char *mime
 
     if (res == nullptr)
     {
-        if (!systemEvent.isActiveFilesystem || !FFat.exists(file))
+        if (!systemEvent.isActiveFilesystem || !LittleFS.exists(file))
         {
             req->send(404, mimeTextPlain, "Not found");
             return;
         }
 
-        // Check ETag for cacheable static assets to return 304 without touching FATFS stream
+        // Check ETag for cacheable static assets to return 304 without touching LittleFS stream
         if (cacheable)
         {
             const AsyncWebHeader *inm = req->getHeader(headerIfNoneMatch);
@@ -244,11 +244,11 @@ void httpdRespond(AsyncWebServerRequest *req, const char *file, const char *mime
             }
         }
 
-        // Open the file explicitly instead of passing (FFat, path) to AsyncFileResponse:
+        // Open the file explicitly instead of passing (LittleFS, path) to AsyncFileResponse:
         // ESPAsyncWebServer 3.12.1 checks `if (!_content.available())` on the FS overload, which is
         // false for valid 0-byte log files (e.g. /logs/montmp before first 5-min log) and causes
         // a 500 "Invalid data in handler" failure.
-        File f = FFat.open(file, FILE_READ);
+        File f = LittleFS.open(file, FILE_READ);
         if (!f)
         {
             req->send(404, mimeTextPlain, "Not found");
@@ -346,11 +346,11 @@ void httpdGetStyleChunk(AsyncWebServerRequest *req)
 
 /**
  * @brief Transitional handler for legacy v1.3.x CSS chunks (/l.css, /s.css, /e.css).
- *        Serves from FFat if present, or returns empty 200 CSS on v1.4.0 filesystems.
+ *        Serves from LittleFS if present, or returns empty 200 CSS on v1.4.0 filesystems.
  */
 void httpdGetOptionalStyleChunk(AsyncWebServerRequest *req)
 {
-    if (systemEvent.isActiveFilesystem && FFat.exists(req->url().c_str()))
+    if (systemEvent.isActiveFilesystem && LittleFS.exists(req->url().c_str()))
     {
         httpdRespond(req, req->url().c_str(), mimeTextCss, true, nullptr, true);
         return;
@@ -394,7 +394,7 @@ void httpdPostUpgradeResponder(AsyncWebServerRequest *req)
     AsyncResponseStream *res = req->beginResponseStream(mimeAppJSON, 128U);
     bool hadError = false;
 
-    if (!updaterInProgress() && Update.hasError())
+    if (Update.hasError())
     {
         res->setCode(500);
         res->printf(jsonUpdateERR, Update.errorString());
@@ -403,22 +403,10 @@ void httpdPostUpgradeResponder(AsyncWebServerRequest *req)
         __DF("(!) update failed: %s\n", Update.errorString());
 #endif
     }
-    else if (updaterHasErrors())
-    {
-        res->setCode(500);
-        res->printf(jsonUpdateERR, String(updaterLastError()).c_str());
-        hadError = true;
-#if DEBUG == 3
-        __DF("(!) filesystem update failed: %d\n", updaterLastError());
-#endif
-    }
     else
     {
         res->print(jsonUpdateOK);
     }
-
-    // Free any allocated FS updater buffer regardless of outcome
-    updaterReset();
 
     res->addHeader("Connection", "close");
     req->send(res);
@@ -432,11 +420,12 @@ void httpdPostUpgradeResponder(AsyncWebServerRequest *req)
 }
 
 /**
- * @brief Upgrade process upload chunk handler
+ * @brief Upgrade process upload chunk handler (firmware U_FLASH and LittleFS U_SPIFFS)
  */
 void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_t index, uint8_t *data, size_t len, bool final)
 {
-    if (!isAuthorized(req) && !(!systemEvent.isActiveFilesystem && WiFi.getMode() != WIFI_MODE_STA))
+    if (!isAuthorized(req) && WiFi.getMode() != WIFI_MODE_APSTA &&
+        !(!systemEvent.isActiveFilesystem && WiFi.getMode() != WIFI_MODE_STA))
     {
         httpdJsonErrResponse(req, "auth");
         return;
@@ -456,13 +445,13 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
             snmpagent.kill();
             if (systemEvent.isActiveFilesystem)
             {
-                FFat.end();
+                LittleFS.end();
                 systemEvent.isActiveFilesystem = false;
             }
-            if (!updaterGetReady())
+            if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_SPIFFS))
             {
 #if DEBUG == 3
-                __DF("(!) partition access error\n");
+                __DF("(!) filesystem update init error: %s\n", Update.errorString());
 #endif
                 goto upgrade_fatal;
             }
@@ -493,23 +482,16 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
     }
 
     // Receive data & flush to flash
-    if (updaterInProgress())
-    {
-        if (!updaterWriteData(data, len, final))
-        {
-            goto upgrade_fatal;
-        }
-#if DEBUG == 3
-        __D(F("."));
-#endif
-    }
-    else if (!Update.hasError())
+    if (!Update.hasError())
     {
         if (Update.write(data, len) != len)
         {
-            logsys.enqueuets("(!!) OTA write error: %s", Update.errorString());
+            if (systemEvent.isActiveFilesystem)
+            {
+                logsys.enqueuets("(!!) OTA write error: %s", Update.errorString());
+            }
 #if DEBUG == 3
-            __DF("(!) firmware write fatal error: %s\n", Update.errorString());
+            __DF("(!) update write fatal error: %s\n", Update.errorString());
 #endif
             goto upgrade_fatal;
         }
@@ -522,7 +504,10 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
     }
     else
     {
-        logsys.enqueuets("(!!) OTA update error: %s", Update.errorString());
+        if (systemEvent.isActiveFilesystem)
+        {
+            logsys.enqueuets("(!!) OTA update error: %s", Update.errorString());
+        }
 #if DEBUG == 3
         __DF("(!) update error: %s\n", Update.errorString());
 #endif
@@ -531,22 +516,22 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
 
     if (final)
     {
-        if (updaterInProgress())
+        if (Update.end(true))
         {
 #if DEBUG == 3
-            __DF("\n(i) filesystem update success / file size: %uB\n", (index + len));
+            __DF("\n(i) update success / file size: %uB\n", (index + len));
 #endif
-        }
-        else if (Update.end(true))
-        {
-#if DEBUG == 3
-            __DF("\n(i) firmware update success / file size: %uB\n", (index + len));
-#endif
-            logsys.enqueuets("(i) firmware update success / file size: %uB", (index + len));
+            if (systemEvent.isActiveFilesystem)
+            {
+                logsys.enqueuets("(i) firmware update success / file size: %uB", (index + len));
+            }
         }
         else
         {
-            logsys.enqueuets("(!!) OTA finalize failed: %s", Update.errorString());
+            if (systemEvent.isActiveFilesystem)
+            {
+                logsys.enqueuets("(!!) OTA finalize failed: %s", Update.errorString());
+            }
 #if DEBUG == 3
             __DF("\n(!) unexpected termination on update: %s\n", Update.errorString());
 #endif
@@ -555,7 +540,6 @@ void httpdPostUpgradeReceiver(AsyncWebServerRequest *req, String filename, size_
     return;
 
 upgrade_fatal:
-    updaterReset();
     if (systemEvent.isActiveFilesystem)
     {
         systemEvent.updateInProgress = false;

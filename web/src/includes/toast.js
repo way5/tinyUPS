@@ -3,18 +3,80 @@
  * Replaces ohsnap-tailwind + jQuery fadeIn/fadeOut and uses textContent to prevent XSS.
  */
 
+export const DEFAULT_MAX_TOASTS = 10;
+let maxToasts = DEFAULT_MAX_TOASTS;
+
+/**
+ * Set the maximum number of simultaneous active toasts (minimum 1).
+ *
+ * @param {number} limit
+ * @returns {number} active max toast limit
+ */
+export function setOhSnapMaxToasts(limit) {
+    const parsed = parseInt(limit, 10);
+    if (Number.isFinite(parsed) && parsed >= 1) {
+        maxToasts = parsed;
+    }
+    return maxToasts;
+}
+
+function getActiveToasts(container) {
+    if (!container) return [];
+    return Array.from(container.querySelectorAll(':scope > .ohsnap-wrapper:not([data-ohsnap-dismissing])'));
+}
+
+function layoutToasts(container, fallbackTop = 36, fallbackRight = 36) {
+    const active = getActiveToasts(container);
+    if (active.length === 0) return;
+    const baseTop = Number.isFinite(active[0]._baseTop) ? active[0]._baseTop : fallbackTop;
+    const baseRight = Number.isFinite(active[0]._baseRight) ? active[0]._baseRight : fallbackRight;
+    active.forEach((node, idx) => {
+        node.style.top = `${baseTop + idx * 4}px`;
+        node.style.right = `${Math.max(0, baseRight + idx * 4)}px`;
+        node.style.zIndex = String(100 + idx);
+    });
+}
+
+// Pause older toast timers while newer toasts are visible so the top toast always closes first (LIFO)
+function armTopToastTimer(container) {
+    const active = getActiveToasts(container);
+    if (active.length === 0) return;
+
+    for (let i = 0; i < active.length - 1; i++) {
+        if (active[i]._dismissTimer) {
+            clearTimeout(active[i]._dismissTimer);
+            active[i]._dismissTimer = null;
+        }
+    }
+
+    const top = active[active.length - 1];
+    if (top._duration > 0 && !top._dismissTimer) {
+        top._dismissTimer = setTimeout(() => ohSnapX(top), top._duration);
+    }
+}
+
 export function ohSnapX(element) {
     const targets = element ? [element] : Array.from(document.querySelectorAll('.ohsnap-wrapper'));
+    const containers = new Set();
+
     targets.forEach(el => {
         if (!el || !el.parentNode) return;
         if (el._dismissTimer) {
             clearTimeout(el._dismissTimer);
             el._dismissTimer = null;
         }
+        if (el.dataset.ohsnapDismissing === '1') return;
+        el.dataset.ohsnapDismissing = '1';
         el.style.opacity = '0';
+        containers.add(el._container || el.parentNode);
         setTimeout(() => {
             el.remove();
         }, 300);
+    });
+
+    containers.forEach(container => {
+        layoutToasts(container);
+        armTopToastTimer(container);
     });
 }
 
@@ -29,19 +91,26 @@ export function ohSnap(text, options = {}) {
         ...options
     };
 
-    const container = document.querySelector(opts.container) || document.body;
-    const wrapper = document.createElement('div');
-    wrapper.className = 'ohsnap-wrapper transition-opacity duration-300';
-    wrapper.style.opacity = '0';
+    const rawLimit = opts.maxToasts !== undefined ? parseInt(opts.maxToasts, 10) : maxToasts;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? rawLimit : maxToasts;
 
-    // Stack vertically below any active toasts
-    const existing = container.querySelectorAll(':scope > .ohsnap-wrapper');
-    let topOffset = opts.top;
-    existing.forEach(node => {
-        topOffset += node.offsetHeight + 10;
-    });
-    wrapper.style.top = `${topOffset}px`;
-    wrapper.style.right = `${opts.right}px`;
+    const container = document.querySelector(opts.container) || document.body;
+    const active = getActiveToasts(container);
+    // Evict oldest toast(s) when stack reaches configured limit
+    while (active.length >= limit) {
+        const oldest = active.shift();
+        if (oldest) {
+            ohSnapX(oldest);
+        }
+    }
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'ohsnap-wrapper transition-all duration-300';
+    wrapper.style.opacity = '0';
+    wrapper._duration = opts.duration;
+    wrapper._container = container;
+    wrapper._baseTop = opts.top;
+    wrapper._baseRight = opts.right;
 
     const card = document.createElement('div');
     const bgClass = opts.styles?.bg || 'ohsnap-base';
@@ -71,14 +140,12 @@ export function ohSnap(text, options = {}) {
 
     wrapper.appendChild(card);
     container.appendChild(wrapper);
+    layoutToasts(container, opts.top, opts.right);
 
     requestAnimationFrame(() => {
         wrapper.style.opacity = '1';
     });
 
     wrapper.addEventListener('click', () => ohSnapX(wrapper));
-
-    if (opts.duration > 0) {
-        wrapper._dismissTimer = setTimeout(() => ohSnapX(wrapper), opts.duration);
-    }
+    armTopToastTimer(container);
 }

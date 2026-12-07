@@ -1,5 +1,8 @@
 @charset 'utf-8';
 
+/*
+* THEME DEFAULTS
+*/
 @use './includes/theme.scss' as *;
 
 /*
@@ -278,15 +281,6 @@ main {
                     svg {
                         @apply w-5 h-5 mr-2 inline;
                     }
-
-                    .cooling-pill {
-                        @apply ml-auto order-[99] pl-2 pr-2 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase
-                            bg-gray-200 text-gray-700 dark:bg-base-700 dark:text-gray-300;
-
-                        &.is-on {
-                            @apply bg-emerald-500/20 text-emerald-700 dark:bg-emerald-500/25 dark:text-emerald-300;
-                        }
-                    }
                 }
             }
         }
@@ -494,37 +488,6 @@ main {
 
         button {
             @apply ml-6;
-        }
-    }
-    .device-update-form {
-        @apply max-w-lg mx-auto;
-
-        .controls {
-            @apply flex justify-evenly w-full mt-12;
-
-            span {
-                @apply font-bold uppercase;
-            }
-
-            & > div {
-                @apply flex flex-col items-center gap-y-3 justify-center text-center;
-
-                .upload-filesystem,
-                .upload-firmware {
-                    @apply relative border-2 border-transparent w-32 h-32
-                            rounded-lg bg-gray-200 dark:bg-base-700 hover:bg-transparent
-                    has-[:hover]:border-gray-500 has-[:hover]:dark:border-purple-400
-                    has-[:focus]:border-gray-500 has-[:focus]:dark:border-purple-400;
-
-                    & > input {
-                        @apply w-full h-full opacity-0 cursor-pointer;
-                    }
-
-                    svg {
-                        @apply absolute top-7 left-7;
-                    }
-                }
-            }
         }
     }
 

@@ -82,7 +82,7 @@ void MonitorClass::loop()
             monitorData.upsAdvBatteryTemperature = batTemp;
         }
 
-        // Write temperature sample every 5th minute in a single FATFS write
+        // Write temperature sample every 5th minute in a single LittleFS write
         if (_update_cntr >= 5)
         {
             char ts[24] = {0};

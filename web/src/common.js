@@ -39,6 +39,7 @@ const MAX_SURVEY_RETRIES = 10;
 
 const tinyUPS = {
     rebootCountdownIntl: 10000,
+    updateCountdown: 10000,
     err: ohSnapConfig.err,
     warn: ohSnapConfig.warn,
     info: ohSnapConfig.info,
@@ -251,6 +252,59 @@ const tinyUPS = {
             }
         } catch (err) {
             this.handleErrorResponse(err);
+        }
+    },
+
+    /**
+     * Bind OTA firmware/filesystem file inputs with filename validation.
+     * Shared between dashboard Control Panel and initial AP Setup OTA panel.
+     *
+     * @param {Function|null} onBeforeUpload optional hook (e.g., stop dashboard pollers)
+     */
+    initOtaInputs: function (onBeforeUpload = null) {
+        const bindOtaInput = (name, wrongKey) => {
+            const input = document.querySelector(`input[name="${name}"]`);
+            input?.addEventListener('change', event => {
+                event.preventDefault();
+                if (!input.files || input.files.length === 0) return;
+                if (input.files[0].name !== input.accept) {
+                    ohSnap(t(wrongKey), this.warn);
+                    input.value = '';
+                    return;
+                }
+                if (typeof onBeforeUpload === 'function') {
+                    onBeforeUpload();
+                }
+                this.sendUpdate(input);
+            });
+        };
+        bindOtaInput('firmware', 'index.js.updateWrongFirmware');
+        bindOtaInput('filesystem', 'index.js.updateWrongFilesystem');
+    },
+
+    sendUpdate: async function (el) {
+        if (!el?.files?.[0]) return;
+        const loader = document.getElementById('modal-loader');
+        loader?.classList.add('show');
+
+        const formData = new FormData();
+        formData.append(el.name, el.files[0]);
+
+        try {
+            await apiRequest($restURL.updateUrl, {
+                method: 'POST',
+                body: formData,
+                timeout: 120000
+            });
+            ohSnap(t('js.updateSuccessful'), this.info);
+            this.showCountdownAt('#cntr835', this.updateCountdown, () => {
+                window.location.reload();
+            });
+        } catch (_) {
+            ohSnap(t('js.errUpdateFailed'), this.warn);
+            loader?.classList.remove('show');
+        } finally {
+            el.value = '';
         }
     }
 };

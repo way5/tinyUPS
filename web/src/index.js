@@ -36,7 +36,6 @@ Object.assign(tinyUPS, {
     refreshDashIntl: 15000,
     refreshtempChartIntl: 10000,
     resetCountdown: 15000,
-    updateCountdown: 10000,
     charts: {},
     _pollTimers: {},
     _pollActive: true,
@@ -225,22 +224,7 @@ Object.assign(tinyUPS, {
         });
 
         // OTA Firmware / Filesystem file inputs (guard against cancelled file picker)
-        const bindOtaInput = (name, wrongKey) => {
-            const input = document.querySelector(`input[name="${name}"]`);
-            input?.addEventListener('change', function (e) {
-                e.preventDefault();
-                if (!this.files || this.files.length === 0) return;
-                if (this.files[0].name !== this.accept) {
-                    ohSnap(t(wrongKey), self.warn);
-                    this.value = '';
-                    return;
-                }
-                self.killPollers();
-                self.sendUpdate(this);
-            });
-        };
-        bindOtaInput('firmware', 'index.js.updateWrongFirmware');
-        bindOtaInput('filesystem', 'index.js.updateWrongFilesystem');
+        this.initOtaInputs(() => self.killPollers());
 
         document.getElementById('genserial')?.addEventListener('click', e => {
             e.preventDefault();
@@ -346,13 +330,13 @@ Object.assign(tinyUPS, {
         }, 600);
     },
 
-    _syncCoolingPill: function (isCooling) {
-        const pill = document.getElementById('cooling-state-pill');
-        if (!pill) return;
-        const on = Boolean(isCooling);
-        pill.textContent = on ? 'ON' : 'OFF';
-        pill.classList.toggle('is-on', on);
-    },
+    // _syncCoolingPill: function (isCooling) {
+    //     const pill = document.getElementById('cooling-state-pill');
+    //     if (!pill) return;
+    //     const on = Boolean(isCooling);
+    //     pill.textContent = on ? 'ON' : 'OFF';
+    //     pill.classList.toggle('is-on', on);
+    // },
 
     copyToClipboard: async function (text) {
         try {
@@ -379,10 +363,10 @@ Object.assign(tinyUPS, {
         try {
             const r = await apiRequest($restURL.toggleCoolingUrl, { method: 'POST' });
             if (r?.isclng === true) {
-                this._syncCoolingPill(true);
+                // this._syncCoolingPill(true);
                 ohSnap(t('index.js.coolerIsOn'), this.info);
             } else if (r?.isclng === false) {
-                this._syncCoolingPill(false);
+                // this._syncCoolingPill(false);
                 ohSnap(t('index.js.coolerIsOff'), this.info);
             } else {
                 ohSnap(t('index.js.failedCoolerOnOff'), this.err);
@@ -708,7 +692,7 @@ Object.assign(tinyUPS, {
         // Battery card
         setText(bt, '.battcap', `${d.battcap}%`);
         setText(bt, '.batchd', lchd && !Number.isNaN(lchd.getTime()) ? lchd.toLocaleDateString() : '—');
-        this._syncCoolingPill(d.isclng);
+        // this._syncCoolingPill(d.isclng);
         const fanEl = document.getElementById('fan748');
         if (fanEl) {
             fanEl.setAttribute(
@@ -873,32 +857,6 @@ Object.assign(tinyUPS, {
 
     setSecCfg: function () {
         return this.submitConfigForm('confsec', $restURL.secSetCfgUrl);
-    },
-
-    sendUpdate: async function (el) {
-        if (!el?.files?.[0]) return;
-        const loader = document.getElementById('modal-loader');
-        loader?.classList.add('show');
-
-        const formData = new FormData();
-        formData.append(el.name, el.files[0]);
-
-        try {
-            await apiRequest($restURL.updateUrl, {
-                method: 'POST',
-                body: formData,
-                timeout: 120000
-            });
-            ohSnap(t('js.updateSuccessful'), this.info);
-            this.showCountdownAt('#cntr835', this.updateCountdown, () => {
-                window.location.reload();
-            });
-        } catch (_) {
-            ohSnap(t('js.errUpdateFailed'), this.warn);
-            loader?.classList.remove('show');
-        } finally {
-            el.value = '';
-        }
     }
 });
 

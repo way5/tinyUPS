@@ -1,3 +1,4 @@
+import './setup.scss';
 import { tinyUPS, ohSnap, $restURL, t, apiRequest, isNonEmptyResponse } from './common.js';
 import Tooltip from './includes/tooltip.js';
 import Modal from './includes/modal.js';
@@ -24,6 +25,35 @@ Object.assign(tinyUPS, {
             document.querySelector('input[name="ssidkey"]')?.focus();
         });
 
+        const cfgPanel = document.getElementById('setup-panel-config');
+        const otaPanel = document.getElementById('setup-panel-ota');
+        let isFlipping = false;
+
+        const flipSetupPanel = (fromEl, toEl) => {
+            if (!fromEl || !toEl || isFlipping) return;
+            isFlipping = true;
+            fromEl.classList.remove('is-flipping-in');
+            fromEl.classList.add('is-flipping-out');
+            setTimeout(() => {
+                fromEl.classList.add('hidden');
+                fromEl.classList.remove('is-flipping-out');
+                toEl.classList.remove('hidden');
+                toEl.classList.add('is-flipping-in');
+                setTimeout(() => {
+                    toEl.classList.remove('is-flipping-in');
+                    isFlipping = false;
+                }, 260);
+            }, 220);
+        };
+
+        document.getElementById('setup-to-ota')?.addEventListener('click', () => {
+            flipSetupPanel(cfgPanel, otaPanel);
+        });
+        document.getElementById('setup-to-config')?.addEventListener('click', () => {
+            flipSetupPanel(otaPanel, cfgPanel);
+        });
+
+        this.initOtaInputs();
         Tooltip();
         Modal();
     },

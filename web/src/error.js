@@ -1,3 +1,4 @@
+import './error.scss';
 import { tinyUPS } from './common.js';
 
 Object.assign(tinyUPS, {

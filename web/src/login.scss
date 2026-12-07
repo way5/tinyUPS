@@ -17,7 +17,7 @@
 
         .login-main {
             @apply bg-white dark:bg-base-500 shadow-lg w-full rounded-2xl smdn:rounded-none border relative;
-            @extend .container-border;
+            @include container-border;
 
             .body {
                 @apply pt-10 px-8 pb-7 border-b border-gray-200 dark:border-base-400;

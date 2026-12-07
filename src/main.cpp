@@ -16,7 +16,7 @@
 #include <esp_task_wdt.h>
 #include "helpers.h"
 #include "FS.h"
-#include "FFat.h"
+#include <LittleFS.h>
 #include "eemem.h"
 #include "httpd.h"
 #include "serial.h"
@@ -57,12 +57,12 @@ void systemReboot()
     {
         if (systemEvent.isActiveFilesystem)
         {
-            // Ensure queued OTA/shutdown events can drain to FFat even after an upgrade
+            // Ensure queued OTA/shutdown events can drain to LittleFS even after an upgrade
             systemEvent.updateInProgress = false;
             logsys.flushQueue();
             logsnmp.flushQueue();
             logsys.put("-- reboot --");
-            FFat.end();
+            LittleFS.end();
             systemEvent.isActiveFilesystem = false;
         }
         snmpagent.kill();
@@ -92,7 +92,7 @@ void scheduleReboot(bool now)
 /**
  * @brief Unified WiFi event handler (registered once in setup()).
  *        Runs inside ESP-IDF sys_evt task (small stack) — MUST NOT allocate heap
- *        or perform blocking FATFS I/O; uses stack buffers and logsys.enqueue().
+ *        or perform blocking LittleFS I/O; uses stack buffers and logsys.enqueuets().
  *
  * @param e
  */
@@ -286,11 +286,11 @@ void setup()
         _wifi_events_registered = true;
     }
 
-    // Load NVS config early so AP/STA credentials are available even if FFat fails
+    // Load NVS config early so AP/STA credentials are available even if LittleFS fails
     status_t cfgStatus = eemem.init();
 
-    // Init FFat storage
-    bool fsReady = FFat.begin(false, "", 16U, "storage");
+    // Init LittleFS storage (formatOnFail = false so corrupted storage triggers safe OTA recovery)
+    bool fsReady = LittleFS.begin(false, "/littlefs", 16U, "spiffs");
     if (!fsReady)
     {
         __DL("(!) storage mount failed - entering safe recovery mode");
@@ -298,14 +298,14 @@ void setup()
     else
     {
 #if defined(DEBUG) && DEBUG != 6
-        unsigned int totalBytes = FFat.totalBytes();
-        unsigned int usedBytes = FFat.usedBytes();
+        unsigned int totalBytes = LittleFS.totalBytes();
+        unsigned int usedBytes = LittleFS.usedBytes();
         __DL("File system info:");
         __DF("  Total space:      %u byte\n", totalBytes);
         __DF("  Total space used: %u byte\n", usedBytes);
 #endif
-        if ((!FFat.exists(_logDirPath) && !FFat.mkdir(_logDirPath)) ||
-            (!FFat.exists(_dataDirPath) && !FFat.mkdir(_dataDirPath)))
+        if ((!LittleFS.exists(_logDirPath) && !LittleFS.mkdir(_logDirPath)) ||
+            (!LittleFS.exists(_dataDirPath) && !LittleFS.mkdir(_dataDirPath)))
         {
             __DL("(!) make log/data dir failed");
             fsReady = false;

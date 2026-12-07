@@ -7,14 +7,14 @@ root = os.getcwd()
 def before_buildfs(source, target, env):
     env.Execute("yarn build:prod")
 
-env.AddPreAction("$BUILD_DIR/fatfs.bin", before_buildfs)
+env.AddPreAction("$BUILD_DIR/littlefs.bin", before_buildfs)
 
 def after_buildfs(source, target, env):
     ## source is web/data directory
     path = target[0].get_abspath()
     shutil.copyfile(path, root + "/filesystem.bin")
 
-env.AddPostAction("$BUILD_DIR/fatfs.bin", after_buildfs)
+env.AddPostAction("$BUILD_DIR/littlefs.bin", after_buildfs)
 
 def after_build(source, target, env):
     # print(source[0].get_path())
